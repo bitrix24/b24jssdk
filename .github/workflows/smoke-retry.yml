@@ -2,7 +2,8 @@ name: smoke-retry
 
 # Live smoke tests for the retry-policy fix (PR #45 / issues #44, #46), driven by
 # the playgrounds/cli `smoke-retry` command. They need a real portal, so the
-# workflow maps the existing `NUXT_BITRIX24_TEST_WEBHOOK_URL` repository secret (a
+# workflow maps the `NUXT_BITRIX24_TEST_WEBHOOK_URL` secret of the `live-portal`
+# environment (main branch only, every run waits for reviewer approval; a
 # webhook URL — the same value local dev puts in `B24_HOOK`) onto the `B24_HOOK`
 # env var the CLI reads, and runs only on a nightly schedule + manual dispatch —
 # never on PRs (forks have no secret). It skips with a warning if the secret is
@@ -33,6 +34,7 @@ jobs:
   smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    environment: live-portal
     steps:
       - name: Check the webhook secret is present
         id: guard
@@ -40,7 +42,7 @@ jobs:
           B24_HOOK: ${{ secrets.NUXT_BITRIX24_TEST_WEBHOOK_URL }}
         run: |
           if [ -z "${B24_HOOK}" ]; then
-            echo "::warning::NUXT_BITRIX24_TEST_WEBHOOK_URL secret is not set — add it under Settings -> Secrets and variables -> Actions to enable the live smoke tests. Skipping this run."
+            echo "::warning::NUXT_BITRIX24_TEST_WEBHOOK_URL secret is not set — add it to the live-portal environment (Settings -> Environments) to enable the live smoke tests. Skipping this run."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"

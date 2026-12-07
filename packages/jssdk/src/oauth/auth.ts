@@ -1,8 +1,9 @@
 import { SdkError } from '../core/sdk-error'
 import type { AxiosInstance } from 'axios'
-import type { AuthActions, AuthData, B24OAuthParams, B24OAuthSecret, CallbackRefreshAuth, CustomRefreshAuth, HandlerRefreshAuth, TypeDescriptionError, TypeDescriptionErrorV3 } from '../types/auth'
+import type { AuthActions, AuthData, B24OAuthEndpointOptions, B24OAuthParams, B24OAuthSecret, CallbackRefreshAuth, CustomRefreshAuth, HandlerRefreshAuth, TypeDescriptionError, TypeDescriptionErrorV3 } from '../types/auth'
 import type { TypeHttp } from '../types/http'
 import axios, { AxiosError } from 'axios'
+import { validatedEndpoints } from './endpoints'
 import { RefreshTokenError } from './refresh-token-error'
 import { Type } from '../tools/type'
 import { EnumAppStatus } from '../types/b24-helper'
@@ -26,50 +27,38 @@ export class AuthOAuthManager implements AuthActions {
   readonly #b24TargetRest: string
   readonly #b24Target: string
   readonly #b24TargetRestWithPath: Map<ApiVersion, string>
-  readonly #oAuthTarget: string // from serverEndpoint, e.g. 'https://oauth.bitrix24.tech'
+  readonly #endpointOptions: B24OAuthEndpointOptions
 
   #isAdmin: null | boolean = null
 
   constructor(
     b24OAuthParams: B24OAuthParams,
-    oAuthSecret: B24OAuthSecret
+    oAuthSecret: B24OAuthSecret,
+    endpointOptions: B24OAuthEndpointOptions = {}
   ) {
     this.#authOptions = Object.assign({}, b24OAuthParams) as B24OAuthParams
     this.#oAuthSecret = Object.freeze(Object.assign({}, oAuthSecret)) as B24OAuthSecret
 
-    this.#domain = this.#authOptions.domain
-      .replaceAll('https://', '')
-      .replaceAll('http://', '')
-      .replace(/:(80|443)$/, '')
-
-    // `client_endpoint` arrives from the portal **with** a trailing slash —
-    // `https://<portal>/rest/` — and every consumer of this value appends its
-    // own separator, so keeping it produced a double slash on both versions:
-    // `…/rest//profile` on v2 and `…/rest//api/batch` on v3. The portal tolerates
-    // it (measured: identical answers either way), so nothing was broken — but it
-    // reaches access logs, proxy path rules and anything matching on the URL, and
-    // it is one character to stop emitting.
-    //
-    // Normalised here rather than at each use so the two derived values below,
-    // and both entries of the version map, are built from one shape.
-    this.#b24TargetRest = this.#authOptions.clientEndpoint.replace(/\/+$/, '')
-    // Anchored, and reading a value that no longer ends in a slash. The previous
-    // `replace('/rest/', '')` matched only the trailing-slash spelling: had the
-    // portal ever sent `client_endpoint` without one, `getTargetOrigin()` would
-    // have returned `https://<portal>/rest` — the REST root where the caller
-    // asked for the portal.
-    this.#b24Target = this.#b24TargetRest.replace(/\/rest$/, '')
-    // Same shape, same reasoning as `clientEndpoint` above: strip any trailing
-    // slash first, then take the REST root off the end with an anchored match,
-    // so both spellings of the input give the same origin.
-    this.#oAuthTarget = this.#authOptions.serverEndpoint.replace(/\/+$/, '').replace(/\/rest$/, '')
+    this.#endpointOptions = {
+      allowedPortalHosts: endpointOptions.allowedPortalHosts?.slice(),
+      allowedOAuthHosts: endpointOptions.allowedOAuthHosts?.slice()
+    }
+    const { portal, issuer } = validatedEndpoints(
+      this.#authOptions.domain, this.#authOptions.clientEndpoint, this.#authOptions.serverEndpoint, this.#endpointOptions, true
+    )
+    this.#authOptions.domain = portal
+    this.#domain = portal
+    this.#b24Target = 'https://' + portal
+    this.#b24TargetRest = this.#b24Target + '/rest'
     this.#authExpires = this.#authOptions.expires * 1_000
     this.#authExpiresIn = this.#authOptions.expiresIn
 
     // No default Content-Type: the only request on this client (token refresh)
     // sets its own `application/x-www-form-urlencoded` header per call (#149).
     this.#clientAxios = axios.create({
-      baseURL: this.#oAuthTarget
+      baseURL: 'https://' + issuer,
+      maxRedirects: 0,
+      adapter: ['http', 'fetch']
     })
 
     this.#b24TargetRestWithPath = new Map()
@@ -145,6 +134,8 @@ export class AuthOAuthManager implements AuthActions {
         throw new SdkError({ code: 'JSSDK_OAUTH_TOKEN_REFRESH_NO_DATA', description: 'Unable to obtain authorization update data', status: 0 })
       }
 
+      const { issuer } = validatedEndpoints(this.#domain, payload.client_endpoint, payload.server_endpoint, this.#endpointOptions)
+      this.#clientAxios.defaults.baseURL = 'https://' + issuer
       this.#authOptions.accessToken = payload.access_token
       this.#authOptions.refreshToken = payload.refresh_token
       this.#authOptions.expires = Number.parseInt(payload.expires || '0')

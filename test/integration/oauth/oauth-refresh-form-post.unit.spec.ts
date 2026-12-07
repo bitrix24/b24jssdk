@@ -26,7 +26,7 @@ const { post, get, AxiosError } = vi.hoisted(() => {
 })
 
 vi.mock('axios', () => {
-  const instance = { post, get }
+  const instance = { post, get, defaults: { baseURL: undefined } }
   const create = vi.fn(() => instance)
   return { default: { create }, create, AxiosError }
 })
@@ -95,6 +95,36 @@ describe('#149 OAuth token refresh sends credentials in the POST body, not the U
     expect(config?.params).toBeUndefined() // no query params carrying the secret
     expect(JSON.stringify(config ?? {})).not.toContain(CLIENT_SECRET)
     expect(JSON.stringify(config ?? {})).not.toContain(REFRESH_TOKEN)
+  })
+
+  it('uses the refreshed, allowed issuer for subsequent token requests', async () => {
+    const mgr = makeManager()
+    const saved = vi.fn()
+    mgr.setCallbackRefreshAuth(saved)
+    const server = 'https://oauth.bitrix.info'
+    post.mockResolvedValue({ status: 200, data: { ...OK_PAYLOAD, server_endpoint: server + '/rest/' } })
+    await mgr.refreshAuth()
+    const { default: axios } = await import('axios')
+    const transport = vi.mocked(axios.create).mock.results.at(-1)?.value
+    expect(transport.defaults.baseURL).toBe(server)
+    expect(saved.mock.calls[0]?.[0].b24OAuthParams.serverEndpoint).toBe(server + '/rest/')
+  })
+
+  it.each(['server_endpoint', 'client_endpoint'])('rejects invalid %s before committing refreshed credentials', async (field) => {
+    const mgr = makeManager()
+    const saved = vi.fn()
+    mgr.setCallbackRefreshAuth(saved)
+    const previous = mgr.getAuthData()
+    const payload = { ...OK_PAYLOAD, [field]: 'https://other.example.org/rest/' }
+    post.mockResolvedValue({ status: 200, data: payload })
+    await expect(mgr.refreshAuth()).rejects.toMatchObject({ code: 'JSSDK_OAUTH_INVALID_ENDPOINT' })
+    expect(mgr.getAuthData()).toEqual(previous)
+    expect(saved).not.toHaveBeenCalled()
+
+    mgr.setCustomRefreshAuth(async () => payload as never)
+    await expect(mgr.refreshAuth()).rejects.toMatchObject({ code: 'JSSDK_OAUTH_INVALID_ENDPOINT' })
+    expect(mgr.getAuthData()).toEqual(previous)
+    expect(saved).not.toHaveBeenCalled()
   })
 
   it('on an AxiosError, throws a RefreshTokenError that carries no secret', async () => {

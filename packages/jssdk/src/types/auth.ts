@@ -56,6 +56,14 @@ export type B24OAuthSecret = {
   clientSecret: string
 }
 
+/** Trusted application configuration, separate from the installation payload. */
+export interface B24OAuthEndpointOptions {
+  /** Exact DNS names. Replaces the default cloud portal suffixes when supplied. */
+  allowedPortalHosts?: readonly string[]
+  /** Exact DNS names authorized to receive this application's secret. */
+  allowedOAuthHosts?: readonly string[]
+}
+
 /**
  * Parameters for OAuth
  * @memo We get from b24 event this data

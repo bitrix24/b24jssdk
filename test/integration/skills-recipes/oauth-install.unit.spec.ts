@@ -36,6 +36,12 @@ const authPayload = (over: Record<string, string> = {}) => ({
   ...over
 })
 
+const { verifyInstallEvent } = vi.hoisted(() => ({ verifyInstallEvent: vi.fn() }))
+vi.mock('@bitrix24/b24jssdk', async importOriginal => ({
+  ...await importOriginal<typeof import('@bitrix24/b24jssdk')>(),
+  verifyInstallEvent
+}))
+
 let storeDir: string
 let storeFile: string
 
@@ -66,6 +72,7 @@ function fakeRes() {
 }
 
 beforeEach(() => {
+  verifyInstallEvent.mockReset().mockResolvedValue(undefined)
   storeDir = mkdtempSync(join(tmpdir(), 'b24-oauth-'))
   storeFile = join(storeDir, 'store.json')
 })
@@ -229,14 +236,7 @@ describe('handleUninstall (recipe 12)', () => {
 })
 
 /**
- * #389 — `handleInstall` cannot authenticate its caller, so what a forged
- * install can *achieve* is the thing under test.
- *
- * The endpoint accepts any POST by design: `application_token` is issued by
- * this very event, so a first-time handler has nothing to compare against.
- * What it must not do is persist portal URLs that redirect the app's later
- * traffic — that turns a forged install from "corrupt one record" into "read
- * the app's business data and answer for Bitrix24".
+ * URL filtering and install verification run before the recipe changes the store.
  */
 describe('handleInstall (recipe 12)', () => {
   const installPayload = (over: Record<string, string> = {}) => ({
@@ -254,6 +254,30 @@ describe('handleInstall (recipe 12)', () => {
     await handleInstall({ body: installPayload() } as never, res as never)
 
     expect(state.code).toBe(200)
+    expect(readStore()['member-abc'].accessToken).toBe('at-1')
+  })
+
+  it.each(['ONAPPINSTALL', 'ONAPPUPDATE'])('protects the existing application token on %s', async (event) => {
+    const original = { applicationToken: 'saved-token', accessToken: 'stored' }
+    writeStore({ 'member-abc': original })
+    const { handleInstall } = await loadRecipe()
+    await handleInstall({ body: { ...installPayload(), event } } as never, fakeRes().res as never)
+    expect(readStore()['member-abc']).toEqual(original)
+  })
+
+  it('preserves both installations when two verified callbacks complete together', async () => {
+    writeStore({})
+    const { handleInstall } = await loadRecipe()
+    await Promise.all(['first', 'second'].map(memberId => handleInstall(
+      { body: installPayload({ member_id: memberId }) } as never, fakeRes().res as never
+    )))
+    expect(Object.keys(readStore()).sort()).toEqual(['first', 'second'])
+  })
+
+  it('accepts an update with the stored application token', async () => {
+    writeStore({ 'member-abc': { applicationToken: 'app-token-secret' } })
+    const { handleInstall } = await loadRecipe()
+    await handleInstall({ body: { ...installPayload(), event: 'ONAPPUPDATE' } } as never, fakeRes().res as never)
     expect(readStore()['member-abc'].accessToken).toBe('at-1')
   })
 
@@ -328,11 +352,21 @@ describe('handleInstall (recipe 12)', () => {
     expect(readStore()['member-abc'].accessToken).toBe('at-1')
   })
 
+  it('keeps the stored record when install verification fails', async () => {
+    writeStore({ 'member-abc': { accessToken: 'previous' } })
+    verifyInstallEvent.mockRejectedValueOnce(new Error('unverified'))
+    const { handleInstall } = await loadRecipe()
+    await handleInstall({ body: installPayload() } as never, fakeRes().res as never)
+    expect(verifyInstallEvent).toHaveBeenCalledOnce()
+    expect(readStore()['member-abc']).toEqual({ accessToken: 'previous' })
+  })
+
   it('accepts a self-hosted portal once its host is allow-listed', async () => {
     // The check would otherwise reject every on-premise install, since a boxed
     // portal lives at whatever domain its owner chose.
     writeStore({})
     process.env.B24_ALLOWED_PORTAL_HOSTS = 'intranet.example.com'
+    process.env.B24_ALLOWED_OAUTH_HOSTS = 'intranet.example.com'
     try {
       const { handleInstall } = await loadRecipe()
       const { res } = fakeRes()
@@ -348,6 +382,7 @@ describe('handleInstall (recipe 12)', () => {
       expect(readStore()['member-abc'].accessToken).toBe('at-1')
     } finally {
       delete process.env.B24_ALLOWED_PORTAL_HOSTS
+      delete process.env.B24_ALLOWED_OAUTH_HOSTS
     }
   })
 
@@ -441,9 +476,9 @@ describe('checkPortalUrls (recipe 12)', () => {
     expect(checkPortalUrls(auth())).toBeNull()
   })
 
-  it('accepts a cloud portal that names itself as its own token server', async () => {
+  it('refuses a cloud portal that names itself as its own token server', async () => {
     const { checkPortalUrls } = await import('../../../skills/b24jssdk-recipes/lib/portal-url')
-    expect(checkPortalUrls(auth({ server_endpoint: 'https://acme.bitrix24.com/rest/' }))).toBeNull()
+    expect(checkPortalUrls(auth({ server_endpoint: 'https://acme.bitrix24.com/rest/' }))).toMatch(/OAuth server/)
   })
 
   it('is not fooled by case', async () => {
@@ -579,7 +614,7 @@ describe('a member_id that collides with Object.prototype (recipe 12, #454)', ()
   })
 
   it('uninstalling one portal does not take a stored __proto__ record with it', async () => {
-    // The assertion `deleteCredentials`' comment stands on. Copying the store
+    // Copying the store
     // key by key into a `{}` — an entirely reasonable-looking refactor — sends
     // the `__proto__` record through the prototype setter and writes `{}`:
     // removing one portal silently destroys another's credentials.

@@ -27,7 +27,7 @@ function manager(clientEndpoint: string, serverEndpoint = 'https://oauth.bitrix.
       refreshToken: 'REFRESH_TOKEN_PLACEHOLDER',
       expires: 2_000_000_000,
       expiresIn: 3600,
-      domain: 'example.bitrix24.com',
+      domain: new URL(clientEndpoint).hostname,
       memberId: 'member',
       clientEndpoint,
       serverEndpoint,
@@ -162,6 +162,56 @@ describe('the OAuth endpoints are normalised once, not at each use', () => {
     } finally {
       b24.destroy()
     }
+  })
+
+  it.each([
+    'http://oauth.bitrix.info/rest/', 'https://oauth.bitrix.info:443/rest/',
+    'https://oauth.bitrix.info:8443/rest/', 'https://user@oauth.bitrix.info/rest/',
+    'https://127.0.0.1/rest/', 'https://[::1]/rest/', 'https://example.bitrix24.com/rest/',
+    'https://oauth.bitrix.info/other', 'https://oauth.bitrix.info/rest/?mode=test'
+  ])('rejects an invalid issuer before creating a refresh transport (%s)', (issuer) => {
+    const create = vi.spyOn(axios, 'create')
+    expect(() => manager('https://example.bitrix24.com/rest/', issuer)).toThrowError(
+      expect.objectContaining({ code: 'JSSDK_OAUTH_INVALID_ENDPOINT' })
+    )
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    'http://example.bitrix24.com/rest/', 'https://example.bitrix24.com:443/rest/',
+    'https://user@example.bitrix24.com/rest/', 'https://example.org/rest/',
+    'https://example.bitrix24.com/rest/other', 'https://example.bitrix24.com/rest/?test',
+    'https://example.bitrix24.com/rest/#test'
+  ])('rejects an invalid portal before creating a transport (%s)', (portal) => {
+    expect(() => manager(portal)).toThrowError(expect.objectContaining({ code: 'JSSDK_OAUTH_INVALID_ENDPOINT' }))
+  })
+
+  it('allows a regional portal and locks redirects on the token transport', () => {
+    const create = vi.spyOn(axios, 'create')
+    manager('https://regional.bitrix24.com.tr/rest/', 'https://oauth.bitrix24.tech/')
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ maxRedirects: 0, adapter: ['http', 'fetch'] }))
+  })
+
+  it('loads a stored full-protocol token exchange whose domain names the issuer', () => {
+    const client = new B24OAuth({
+      domain: 'oauth.bitrix.info',
+      clientEndpoint: 'https://example.bitrix24.com/rest/',
+      serverEndpoint: 'https://oauth.bitrix.info/rest/'
+    } as never, { clientId: 'local.test', clientSecret: 'placeholder' })
+    expect(client.getTargetOrigin()).toBe('https://example.bitrix24.com')
+    client.destroy()
+  })
+
+  it('reads dedicated installation hosts only from constructor options', () => {
+    const params = { domain: 'portal.example.org', clientEndpoint: 'https://portal.example.org/rest/', serverEndpoint: 'https://auth.example.org' } as never
+    const secret = { clientId: 'local.test', clientSecret: 'placeholder' }
+    const options = { allowedPortalHosts: ['portal.example.org'], allowedOAuthHosts: ['auth.example.org'] }
+    expect(() => new B24OAuth(Object.assign({}, params, options), secret)).toThrow()
+    const client = new B24OAuth(params, secret, options)
+    expect(client.getTargetOrigin()).toBe('https://portal.example.org')
+    expect(client.getHttpClient(ApiVersion.v2).ajaxClient.defaults.maxRedirects).toBe(0)
+    expect(client.getHttpClient(ApiVersion.v3).ajaxClient.defaults.maxRedirects).toBe(0)
+    client.destroy()
   })
 
   it('does not eat a portal whose own name contains rest', () => {

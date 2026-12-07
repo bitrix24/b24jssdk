@@ -113,6 +113,8 @@ await $b24.initIsAdmin() // populates auth.isAdmin
 
 `B24OAuth` automatically refreshes the access token on 401. **Always register `setCallbackRefreshAuth` on the server** so refreshed tokens are persisted.
 
+Before storing an OAuth install event, call `await verifyInstallEvent(event.auth, clientId)`. Configure custom portal and OAuth host names independently in the trusted constructor options. The OAuth issuer receives your application secret.
+
 ## Logging
 
 In the browser, one factory call is enough:

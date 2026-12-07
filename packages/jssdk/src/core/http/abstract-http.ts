@@ -980,8 +980,7 @@ export abstract class AbstractHttp implements TypeHttp {
         code: 'JSSDK_HTTP_REDIRECT_BLOCKED',
         description: 'This request does not follow redirects (`maxRedirects: 0`) and the answer carried no status of its own — '
           + 'which is what a refused redirect looks like on the fetch adapter, and what a dropped connection can look like too. '
-          + 'The SDK sets `maxRedirects: 0` on a `restApi:v3` batch and on a `restApi:v3` call with `idempotencyKey`, both on a '
-          + 'non-hook transport, because they carry an access token a redirect would take along. Point the SDK at the final URL instead.',
+          + 'Use the final URL for OAuth requests and other requests carrying credentials.',
         status: 0,
         requestInfo: { method, params, requestId }
       })

@@ -293,10 +293,6 @@ export async function handleInstall(req: Request, res: Response) {
   const params = toOAuthParams(payload.auth)
 
   await changeCredentials(params.memberId, (previous) => {
-    if (previous && (typeof previous.applicationToken !== 'string' || !safeEqual(previous.applicationToken, params.applicationToken))) {
-      logger.warning('[install] application token mismatch for existing installation')
-      return
-    }
     if (!previous && payload.event !== 'ONAPPINSTALL') return
     logger.info(`[${payload.event}] member=${params.memberId}`)
     return params

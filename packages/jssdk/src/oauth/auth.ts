@@ -134,14 +134,23 @@ export class AuthOAuthManager implements AuthActions {
         throw new SdkError({ code: 'JSSDK_OAUTH_TOKEN_REFRESH_NO_DATA', description: 'Unable to obtain authorization update data', status: 0 })
       }
 
-      const { issuer } = validatedEndpoints(this.#domain, payload.client_endpoint, payload.server_endpoint, this.#endpointOptions)
-      this.#clientAxios.defaults.baseURL = 'https://' + issuer
+      const clientEndpoint = payload.client_endpoint ?? this.#authOptions.clientEndpoint
+      const serverEndpoint = payload.server_endpoint ?? this.#authOptions.serverEndpoint
+      let issuer: string | null
+      try {
+        issuer = validatedEndpoints(this.#domain, clientEndpoint, serverEndpoint, this.#endpointOptions).issuer
+      } catch {
+        issuer = null
+      }
       this.#authOptions.accessToken = payload.access_token
       this.#authOptions.refreshToken = payload.refresh_token
       this.#authOptions.expires = Number.parseInt(payload.expires || '0')
       this.#authOptions.expiresIn = Number.parseInt(payload.expires_in || '3600')
-      this.#authOptions.clientEndpoint = payload.client_endpoint
-      this.#authOptions.serverEndpoint = payload.server_endpoint
+      if (issuer !== null) {
+        this.#clientAxios.defaults.baseURL = 'https://' + issuer
+        this.#authOptions.clientEndpoint = clientEndpoint
+        this.#authOptions.serverEndpoint = serverEndpoint
+      }
       this.#authOptions.scope = payload.scope
       this.#authOptions.status = Object.values(EnumAppStatus).find(value => value === payload.status) || EnumAppStatus.Free
 
@@ -151,6 +160,14 @@ export class AuthOAuthManager implements AuthActions {
 
       if (this.#callbackRefreshAuth) {
         await this.#callbackRefreshAuth({ authData, b24OAuthParams: this.#authOptions })
+      }
+
+      if (issuer === null) {
+        throw new SdkError({
+          code: 'JSSDK_OAUTH_PORTAL_MOVED',
+          description: 'The refreshed tokens were kept, but the new portal or OAuth endpoint is not allowed. Verify the installation before changing its address.',
+          status: 0
+        })
       }
 
       return authData

@@ -110,21 +110,40 @@ describe('#149 OAuth token refresh sends credentials in the POST body, not the U
     expect(saved.mock.calls[0]?.[0].b24OAuthParams.serverEndpoint).toBe(server + '/rest/')
   })
 
-  it.each(['server_endpoint', 'client_endpoint'])('rejects invalid %s before committing refreshed credentials', async (field) => {
+  it.each(['server_endpoint', 'client_endpoint'])('persists rotated tokens and keeps the endpoints when %s is not allowed', async (field) => {
     const mgr = makeManager()
     const saved = vi.fn()
     mgr.setCallbackRefreshAuth(saved)
-    const previous = mgr.getAuthData()
-    const payload = { ...OK_PAYLOAD, [field]: 'https://other.example.org/rest/' }
-    post.mockResolvedValue({ status: 200, data: payload })
-    await expect(mgr.refreshAuth()).rejects.toMatchObject({ code: 'JSSDK_OAUTH_INVALID_ENDPOINT' })
-    expect(mgr.getAuthData()).toEqual(previous)
-    expect(saved).not.toHaveBeenCalled()
+    const { default: axios } = await import('axios')
+    const transport = vi.mocked(axios.create).mock.results.at(-1)?.value
+    const baseURL = transport.defaults.baseURL
+    post.mockResolvedValue({ status: 200, data: { ...OK_PAYLOAD, [field]: 'https://other.example.org/rest/' } })
+    await expect(mgr.refreshAuth()).rejects.toMatchObject({ code: 'JSSDK_OAUTH_PORTAL_MOVED' })
+    expect(transport.defaults.baseURL).toBe(baseURL)
+    expect(saved).toHaveBeenCalledOnce()
+    expect(saved.mock.calls[0]?.[0].b24OAuthParams).toMatchObject({
+      accessToken: 'ACCESS_NEW',
+      refreshToken: 'REFRESH_NEW',
+      clientEndpoint: 'https://portal.bitrix24.com/rest/',
+      serverEndpoint: 'https://oauth.bitrix24.tech/rest/'
+    })
+    expect(mgr.getAuthData()).toMatchObject({ access_token: 'ACCESS_NEW', refresh_token: 'REFRESH_NEW' })
 
-    mgr.setCustomRefreshAuth(async () => payload as never)
-    await expect(mgr.refreshAuth()).rejects.toMatchObject({ code: 'JSSDK_OAUTH_INVALID_ENDPOINT' })
-    expect(mgr.getAuthData()).toEqual(previous)
-    expect(saved).not.toHaveBeenCalled()
+    post.mockResolvedValue({ status: 200, data: OK_PAYLOAD })
+    await mgr.refreshAuth()
+    expect((post.mock.calls.at(-1)?.[1] as URLSearchParams).get('refresh_token')).toBe('REFRESH_NEW')
+  })
+
+  it('keeps the stored endpoints when a custom refresh omits them', async () => {
+    const mgr = makeManager()
+    const saved = vi.fn()
+    mgr.setCallbackRefreshAuth(saved)
+    mgr.setCustomRefreshAuth(async () => ({ ...OK_PAYLOAD, client_endpoint: undefined, server_endpoint: undefined }) as never)
+    await expect(mgr.refreshAuth()).resolves.toMatchObject({ access_token: 'ACCESS_NEW' })
+    expect(saved.mock.calls[0]?.[0].b24OAuthParams).toMatchObject({
+      clientEndpoint: 'https://portal.bitrix24.com/rest/',
+      serverEndpoint: 'https://oauth.bitrix24.tech/rest/'
+    })
   })
 
   it('on an AxiosError, throws a RefreshTokenError that carries no secret', async () => {

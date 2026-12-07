@@ -8,20 +8,39 @@ const auth = {
 const install = { member_id: auth.member_id, client_endpoint: auth.client_endpoint }
 const clientId = 'local.example'
 const result = { client_id: clientId, install }
+const answers = (info: unknown, profile: unknown = { result: { ID: '1', ADMIN: true } }) =>
+  vi.fn(async (url: string) => Response.json(url.endsWith('/app.info') ? info : profile))
 
 afterEach(() => vi.unstubAllGlobals())
 
 describe('verifyInstallEvent', () => {
   it.each(['oauth.bitrix.info', 'oauth.bitrix24.tech'])('checks application and portal with %s', async (issuer) => {
-    const request = vi.fn().mockResolvedValue(Response.json({ result }))
+    const request = answers({ result })
     vi.stubGlobal('fetch', request)
     await verifyInstallEvent({ ...auth, server_endpoint: 'https://' + issuer }, clientId)
-    expect(request).toHaveBeenCalledOnce()
-    const [url, init] = request.mock.calls[0]!
-    expect(url).toBe('https://' + issuer + '/rest/app.info')
-    expect(init.method).toBe('POST')
-    expect(init.redirect).toBe('error')
-    expect([...init.body]).toEqual([['auth', auth.access_token]])
+    expect(request.mock.calls.map(([url]) => url)).toEqual([
+      'https://' + issuer + '/rest/app.info',
+      'https://portal.bitrix24.com/rest/profile'
+    ])
+    for (const [, init] of request.mock.calls as unknown as [string, RequestInit & { body: URLSearchParams }][]) {
+      expect(init.method).toBe('POST')
+      expect(init.redirect).toBe('error')
+      expect([...init.body]).toEqual([['auth', auth.access_token]])
+    }
+  })
+
+  it('accepts a numeric member_id and an installation reported by domain only', async () => {
+    vi.stubGlobal('fetch', answers({ result: { ...result, install: { member_id: 42, domain: auth.domain } } }))
+    await verifyInstallEvent({ ...auth, member_id: '42' }, clientId)
+  })
+
+  it.each([
+    { result: { ID: '7', ADMIN: false } },
+    { result: { ID: '7' } },
+    { error: 'insufficient_scope' }
+  ])('rejects a token of a user who is not a portal administrator', async (profile) => {
+    vi.stubGlobal('fetch', answers({ result }, profile))
+    await expect(verifyInstallEvent(auth, clientId)).rejects.toMatchObject({ code: 'JSSDK_OAUTH_INSTALL_NOT_VERIFIED' })
   })
 
   it.each([
@@ -31,8 +50,10 @@ describe('verifyInstallEvent', () => {
     { ...result, install: { ...install, client_endpoint: 'https://other.bitrix24.com/rest/' } },
     { ...result, install: {} }
   ])('rejects a response for a different or incomplete installation', async (answer) => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ result: answer })))
+    const request = answers({ result: answer })
+    vi.stubGlobal('fetch', request)
     await expect(verifyInstallEvent(auth, clientId)).rejects.toMatchObject({ code: 'JSSDK_OAUTH_INSTALL_NOT_VERIFIED' })
+    expect(request).toHaveBeenCalledOnce()
   })
 
   it.each([new Response(null, { status: 401 }), new Response('invalid JSON'), Response.json({ error: 'expired_token' })])(
@@ -51,7 +72,7 @@ describe('verifyInstallEvent', () => {
   })
 
   it('requires a dedicated portal and issuer to verify privately issued tokens', async () => {
-    const request = vi.fn().mockResolvedValue(Response.json({ result }))
+    const request = answers({ result })
     vi.stubGlobal('fetch', request)
     const event = { ...auth, server_endpoint: 'https://private.example.org' }
     const options = { allowedOAuthHosts: ['private.example.org'] }

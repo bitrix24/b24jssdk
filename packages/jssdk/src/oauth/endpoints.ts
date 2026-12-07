@@ -1,8 +1,8 @@
 import type { B24OAuthEndpointOptions } from '../types/auth'
 import { SdkError } from '../core/sdk-error'
 
-export const cloudOAuthHosts: readonly string[] = ['oauth.bitrix.info', 'oauth.bitrix24.tech']
-const cloudPortalZones = [
+export const CLOUD_OAUTH_HOSTS: readonly string[] = ['oauth.bitrix.info', 'oauth.bitrix24.tech']
+const CLOUD_PORTAL_ZONES = [
   'com', 'ru', 'by', 'kz', 'ua', 'de', 'eu', 'pl', 'es', 'fr', 'it', 'com.br', 'in', 'vn', 'jp', 'tr',
   'cn', 'co', 'com.tr', 'id', 'mx', 'uk'
 ]
@@ -31,9 +31,9 @@ export function validatedEndpoints(
   const portal = endpointHost(clientEndpoint, false)
   const issuer = endpointHost(serverEndpoint, true)
   const portalAllowed = options.allowedPortalHosts === undefined
-    ? cloudPortalZones.some(zone => portal.endsWith('.bitrix24.' + zone))
+    ? CLOUD_PORTAL_ZONES.some(zone => portal.endsWith('.bitrix24.' + zone))
     : options.allowedPortalHosts.some(host => host.toLowerCase() === portal)
-  const issuers = options.allowedOAuthHosts ?? cloudOAuthHosts
+  const issuers = options.allowedOAuthHosts ?? CLOUD_OAUTH_HOSTS
   // The full OAuth token exchange reports the issuer in domain. Install events report the portal.
   const domainHost = typeof domain === 'string' && domain.replace(/^https?:\/\//i, '').replace(/:(80|443)$/, '').toLowerCase()
   if ((domainHost !== portal && !(allowIssuerDomain && domainHost === issuer))

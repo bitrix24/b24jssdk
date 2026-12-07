@@ -257,12 +257,27 @@ describe('handleInstall (recipe 12)', () => {
     expect(readStore()['member-abc'].accessToken).toBe('at-1')
   })
 
-  it.each(['ONAPPINSTALL', 'ONAPPUPDATE'])('protects the existing application token on %s', async (event) => {
-    const original = { applicationToken: 'saved-token', accessToken: 'stored' }
-    writeStore({ 'member-abc': original })
+  it('stores the rotated application token from a verified ONAPPUPDATE', async () => {
+    writeStore({ 'member-abc': { applicationToken: 'saved-token', accessToken: 'stored' } })
     const { handleInstall } = await loadRecipe()
-    await handleInstall({ body: { ...installPayload(), event } } as never, fakeRes().res as never)
-    expect(readStore()['member-abc']).toEqual(original)
+    await handleInstall({ body: { ...installPayload(), event: 'ONAPPUPDATE' } } as never, fakeRes().res as never)
+    expect(verifyInstallEvent).toHaveBeenCalledOnce()
+    expect(readStore()['member-abc']).toMatchObject({ applicationToken: 'app-token-secret', accessToken: 'at-1' })
+  })
+
+  it('ignores ONAPPUPDATE for an installation it does not know', async () => {
+    writeStore({})
+    const { handleInstall } = await loadRecipe()
+    await handleInstall({ body: { ...installPayload(), event: 'ONAPPUPDATE' } } as never, fakeRes().res as never)
+    expect(readStore()).toEqual({})
+  })
+
+  it('replaces a stale record on a verified reinstall after a lost uninstall', async () => {
+    writeStore({ 'member-abc': { applicationToken: 'saved-token', accessToken: 'stored' } })
+    const { handleInstall } = await loadRecipe()
+    await handleInstall({ body: installPayload() } as never, fakeRes().res as never)
+    expect(verifyInstallEvent).toHaveBeenCalledOnce()
+    expect(readStore()['member-abc']).toMatchObject({ applicationToken: 'app-token-secret', accessToken: 'at-1' })
   })
 
   it('preserves both installations when two verified callbacks complete together', async () => {

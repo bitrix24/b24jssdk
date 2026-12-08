@@ -28,6 +28,8 @@ packages/jssdk/src/core/
         └── params-factory.ts            # ParamsFactory — preset bundles
 ```
 
+OAuth transports validate the destination before initialization and before accepting refreshed credentials. Keep portal REST and token-server allowlists independent. The standard server adapters disable redirects on credential-bearing requests.
+
 ## Result Type
 
 `Result` is the uniform return type for every domain method. It carries data, errors, and (for paged endpoints) the next-page handle. **Never return raw axios responses.**

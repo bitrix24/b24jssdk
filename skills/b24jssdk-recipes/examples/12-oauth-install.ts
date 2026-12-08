@@ -34,28 +34,28 @@ import {
   LogLevel,
   Logger,
   type B24OAuthParams,
+  verifyInstallEvent,
   type B24OAuthSecret
 } from '@bitrix24/b24jssdk'
 import express, { type Request, type Response } from 'express'
+import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { safeEqual } from '../lib/crypto'
-import { checkPortalUrls } from '../lib/portal-url'
+import { checkPortalUrls, endpointOptionsFor } from '../lib/portal-url'
 
 const logger = Logger.create('OAuthInstall')
 logger.pushHandler(new ConsoleV2Handler(LogLevel.INFO, { useStyles: false }))
 
 /**
- * Shape check for `auth.member_id`, which arrives on an endpoint that by design
- * cannot authenticate its caller.
+ * Shape check for `auth.member_id` before querying the authorization server.
  *
  * Charset and length, not a denylist. Two things this buys, and one it does NOT:
  *
  * - **Log integrity.** The id is interpolated into log lines. A newline in it
  *   prints a second line that reads exactly like a real install for a different
- *   portal, which is precisely what the "overwriting existing credentials"
- *   warning below exists to make visible. A control character can repaint the
+ *   portal, making two events appear to be unrelated. A control character can repaint the
  *   terminal or forge a CI workflow command.
  * - **A bound on the key.** A megabyte-long id becomes a megabyte-long key in
  *   whatever store replaces this file.
@@ -89,7 +89,7 @@ const STORE_FILE = process.env.B24_OAUTH_STORE ?? path.join(process.cwd(), '.oau
 type StoredCredentials = B24OAuthParams
 
 // The keys of this store come from the event payload — `auth.member_id` —
-// which this endpoint cannot authenticate. A plain `{}` inherits from
+// whose syntax is checked before verification. A plain `{}` inherits from
 // `Object.prototype`, and every one of its twelve properties is reachable as a
 // key: `__proto__` (a setter, so the write is swallowed and the install stores
 // nothing), and `constructor`, `toString`, `valueOf`, `hasOwnProperty` and the
@@ -122,7 +122,7 @@ async function loadStore(): Promise<Record<string, StoredCredentials>> {
 
   // An empty file is an empty store, not a corrupt one. Two ordinary ways to
   // get one: an operator pre-creating the file with the 0o600 this recipe asks
-  // for, and the non-atomic write below being interrupted after it truncates.
+  // for, and an interrupted write from a previous version of the recipe.
   // Both used to self-heal; refusing them would be a permanent outage needing a
   // human to delete a file.
   if (text.trim() === '') {
@@ -139,17 +139,26 @@ async function loadStore(): Promise<Record<string, StoredCredentials>> {
   return Object.assign(Object.create(null), parsed)
 }
 
-// File mode 0o600: only the file owner can read/write. Tokens MUST NOT be
-// readable by other local users (think shared CI runners, multi-tenant hosts).
-// Note: read-modify-write below is NOT atomic — two concurrent install events
-// for different memberIds may lose one write. In production, replace this file
-// store with a transactional datastore (Postgres `ON CONFLICT UPDATE`, Redis
-// MULTI, etc.). See REPORT.md "Open questions".
-async function saveCredentials(memberId: string, creds: StoredCredentials): Promise<void> {
-  const store = await loadStore()
-  store[memberId] = creds
-  await fs.writeFile(STORE_FILE, JSON.stringify(store, null, 2), { mode: 0o600 })
-  logger.info(`  persisted credentials for member ${memberId}`)
+// Serialize each comparison and write in this single-process recipe. Use a
+// transactional datastore when several processes share installations.
+let pendingWrite = Promise.resolve()
+function changeCredentials(memberId: string, change: (previous?: StoredCredentials) => StoredCredentials | null | undefined) {
+  const write = pendingWrite.then(async () => {
+    const store = await loadStore()
+    const next = change(store[memberId])
+    if (next === undefined) return
+    if (next === null) Reflect.deleteProperty(store, memberId)
+    else store[memberId] = next
+    const temporary = STORE_FILE + '.' + randomUUID()
+    try {
+      await fs.writeFile(temporary, JSON.stringify(store, null, 2), { mode: 0o600, flag: 'wx' })
+      await fs.rename(temporary, STORE_FILE)
+    } finally {
+      await fs.rm(temporary, { force: true })
+    }
+  })
+  pendingWrite = write.catch(() => {})
+  return write
 }
 
 /**
@@ -163,18 +172,6 @@ async function saveCredentials(memberId: string, creds: StoredCredentials): Prom
 export async function getCredentials(memberId: string): Promise<StoredCredentials | null> {
   const store = await loadStore()
   return store[memberId] ?? null
-}
-
-async function deleteCredentials(memberId: string): Promise<void> {
-  const store = await loadStore()
-  // Object rest is safe here even though the copy is a plain object again:
-  // spreading uses CreateDataProperty, not assignment, so a stored `__proto__`
-  // record belonging to ANOTHER portal is carried across as an own property
-  // rather than swallowed by the prototype setter. Copying key by key into a
-  // `{}` would lose it — and losing it here means deleting one portal wipes
-  // another's credentials.
-  const { [memberId]: _removed, ...rest } = store
-  await fs.writeFile(STORE_FILE, JSON.stringify(rest, null, 2), { mode: 0o600 })
 }
 
 // ────────────────────────────────────────────────────────────────────────
@@ -239,23 +236,8 @@ export function toOAuthParams(auth: InstallEventPayload['auth']): B24OAuthParams
 /**
  * Handle `ONAPPINSTALL`.
  *
- * **This endpoint cannot authenticate its caller, and that is a platform
- * constraint rather than an omission here:** `application_token` is *issued* by
- * this very event, so a first-time handler has nothing to compare against. Any
- * POST that reaches `/install` is therefore accepted, and someone who knows or
- * guesses a `member_id` can overwrite that portal's record (#389).
- *
- * What that is *worth* to them is the part this code controls. The stored
- * `domain` / `client_endpoint` / `server_endpoint` decide where every later call
- * for the portal goes, so without a check a forged install redirects the app's
- * own traffic — with its business data — to the forger's server, whose answers
- * the app then trusts. `checkPortalUrls` removes that: the worst a forged
- * install can do is corrupt a record so calls fail, which is noisy and
- * recoverable.
- *
- * It does **not** make the endpoint safe to expose carelessly. Put it behind
- * whatever network control your deployment allows — an allow-list of Bitrix24's
- * ranges, or a secret path segment — and read the security guide.
+ * Check the access token with the authorization server before writing credentials.
+ * Subsequent uninstall events use the application token recorded here.
  */
 export async function handleInstall(req: Request, res: Response) {
   const payload = req.body as InstallEventPayload
@@ -290,6 +272,9 @@ export async function handleInstall(req: Request, res: Response) {
     return
   }
 
+  if (!['ONAPPINSTALL', 'ONAPPUPDATE'].includes(payload.event)
+    || typeof payload.auth.application_token !== 'string' || !payload.auth.application_token) return
+
   const badUrls = checkPortalUrls(payload.auth)
   if (badUrls !== null) {
     // Log the reason, answer nothing: telling the caller which check it tripped
@@ -298,24 +283,20 @@ export async function handleInstall(req: Request, res: Response) {
     return
   }
 
-  const params = toOAuthParams(payload.auth)
-
-  // Not protection — observability. A legitimate reinstall lands here too, so
-  // this cannot refuse; what it can do is stop a silent takeover being silent.
-  const existing = await getCredentials(params.memberId)
-  if (existing) {
-    logger.warning(`[install] overwriting existing credentials for member=${params.memberId}`)
+  try {
+    await verifyInstallEvent(payload.auth, SECRET.clientId, endpointOptionsFor(payload.auth.domain))
+  } catch {
+    logger.warning('[install] could not verify the installation token and portal identity')
+    return
   }
 
-  await saveCredentials(params.memberId, {
-    ...params,
-    applicationToken: payload.auth.application_token
-  })
+  const params = toOAuthParams(payload.auth)
 
-  // Keep INFO logs minimal: just the event name + member tag. domain / userId
-  // are useful for debugging — log them at DEBUG (or behind a feature flag)
-  // so they don't end up in production log aggregators by default.
-  logger.info(`[${payload.event}] member=${params.memberId}`)
+  await changeCredentials(params.memberId, (previous) => {
+    if (!previous && payload.event !== 'ONAPPINSTALL') return
+    logger.info(`[${payload.event}] member=${params.memberId}`)
+    return params
+  })
 }
 
 export async function handleUninstall(req: Request, res: Response) {
@@ -325,7 +306,7 @@ export async function handleUninstall(req: Request, res: Response) {
 
   const memberId = payload?.auth?.member_id
   const receivedToken = payload?.auth?.application_token
-  if (!memberId || !receivedToken) {
+  if (typeof memberId !== 'string' || !memberId || typeof receivedToken !== 'string' || !receivedToken) {
     logger.warning('uninstall event missing member_id or application_token')
     return
   }
@@ -333,20 +314,15 @@ export async function handleUninstall(req: Request, res: Response) {
   // Verify the application_token against the one we recorded at install time.
   // Without this check, anyone who can reach /uninstall could delete the
   // credentials of any portal whose member_id they guess.
-  const stored = await getCredentials(memberId)
-  if (!stored) {
-    logger.info(`[ONAPPUNINSTALL] no stored credentials for member=${memberId} (idempotent)`)
-    return
-  }
-  // Constant-time compare so an attacker can't recover applicationToken by
-  // hammering /uninstall and measuring response latency.
-  if (!safeEqual(stored.applicationToken, receivedToken)) {
-    logger.warning(`[ONAPPUNINSTALL] application_token mismatch for member=${memberId} — refusing to delete`)
-    return
-  }
-
-  await deleteCredentials(memberId)
-  logger.info(`[ONAPPUNINSTALL] removed credentials for member=${memberId}`)
+  await changeCredentials(memberId, (stored) => {
+    if (!stored) return
+    if (typeof stored.applicationToken !== 'string' || !safeEqual(stored.applicationToken, receivedToken)) {
+      logger.warning('[ONAPPUNINSTALL] application_token mismatch')
+      return
+    }
+    logger.info(`[ONAPPUNINSTALL] removed credentials for member=${memberId}`)
+    return null
+  })
 }
 
 // ────────────────────────────────────────────────────────────────────────
@@ -375,7 +351,8 @@ export async function clientForMember(memberId: string): Promise<B24OAuth> {
       serverEndpoint: creds.serverEndpoint,
       status: creds.status
     },
-    SECRET
+    SECRET,
+    endpointOptionsFor(creds.domain)
   )
 
   // CRITICAL: persist refreshed tokens so the next cold start sees the latest pair.
@@ -388,9 +365,9 @@ export async function clientForMember(memberId: string): Promise<B24OAuth> {
     //
     // Not covered by the unit tests: reaching this line needs a real token
     // refresh against the portal, and the callback is private to the SDK.
-    await saveCredentials(memberId, {
-      ...b24OAuthParams,
-      applicationToken: creds.applicationToken // unchanged on refresh
+    await changeCredentials(memberId, (previous) => {
+      if (previous?.applicationToken !== creds.applicationToken) return
+      return { ...b24OAuthParams, applicationToken: creds.applicationToken }
     })
   })
 

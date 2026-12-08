@@ -1,5 +1,5 @@
 import type { TypeHttpOptions } from '../types/http'
-import type { AuthActions, B24OAuthParams, B24OAuthSecret, CallbackRefreshAuth, CustomRefreshAuth } from '../types/auth'
+import type { AuthActions, B24OAuthEndpointOptions, B24OAuthParams, B24OAuthSecret, CallbackRefreshAuth, CustomRefreshAuth } from '../types/auth'
 import type { RestrictionParams } from '../types/limiters'
 import type { TypeB24, ApiVersion } from '../types/b24'
 import { AbstractB24 } from '../core/abstract-b24'
@@ -37,7 +37,7 @@ export class B24OAuth extends AbstractB24 implements TypeB24 {
   constructor(
     authOptions: B24OAuthParams,
     oAuthSecret: B24OAuthSecret,
-    options?: {
+    options?: B24OAuthEndpointOptions & {
       restrictionParams?: Partial<RestrictionParams>
       /**
        * Axios settings for both transports, merged over the SDK's own defaults.
@@ -51,12 +51,13 @@ export class B24OAuth extends AbstractB24 implements TypeB24 {
 
     this.#authOAuthManager = new AuthOAuthManager(
       authOptions,
-      oAuthSecret
+      oAuthSecret,
+      options
     )
 
     const warningText = 'The B24OAuth object is intended exclusively for use on the server.\nA webhook contains a secret access key, which MUST NOT be used in client-side code (browser, worker, mobile app).'
 
-    this._httpOptions = options?.httpOptions ?? null
+    this._httpOptions = { adapter: ['http', 'fetch'], ...options?.httpOptions, maxRedirects: 0 }
 
     this._httpV2 = new HttpV2(this.#authOAuthManager, this._getHttpOptions(), options?.restrictionParams)
     this._httpV2.setClientSideWarning(true, warningText)

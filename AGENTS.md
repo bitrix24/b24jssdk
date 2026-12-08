@@ -1,6 +1,6 @@
 # AGENTS.md
 
-<sub>Last reviewed: 2026-09-09.</sub>
+<sub>Last reviewed: 2026-12-08.</sub>
 
 This file is the single source of truth for AI coding agents and human contributors working on the `@bitrix24/b24jssdk` repository. The detailed guides under `.github/contributing/` are referenced from the relevant sections below — load them only when they apply to your task.
 
@@ -102,6 +102,8 @@ Maintenance / audit docs sit alongside in `.github/contributing/maintenance.md` 
 Skills under `skills/` mirror the `.github/contributing/` guides from the agent angle — when you change the underlying API, update **both** in the same PR.
 
 ## Commands
+
+Use Node.js 22.22.3 or later on the 22.x line to build the workspace. Node.js 24.15.0+ on the 24.x line and Node.js 26.x are also supported. The root manifest pins pnpm 12.8.1. CI installs the locked dependencies with strict engine checks and prepares the workspace on Node.js 22.22.3.
 
 Run from the repo root unless noted. All scripts go through pnpm workspaces — never `npm`/`yarn`. Use `pnpm --filter <path>` for package-scoped commands.
 

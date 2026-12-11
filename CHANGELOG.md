@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.1
+
+- Fixed REST v3 deal stage pagination in `fetchList`. The method now returns stages in pipeline order for the main or selected deal category (#609).
+
 ## [3.0.0](https://github.com/bitrix24/b24jssdk/compare/v2.2.0...v3.0.0) (2026-09-29)
 
 

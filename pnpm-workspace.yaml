@@ -117,6 +117,8 @@ overrides:
   # during the build — a dev dependency that executes in CI, so it is in scope.
   # The tree carries only the 4.x line.
   svgo: '>=4.1.0 <5'
+  # svgo and css-select still request the 7.x selector parser; advisory fixes start in 8.1.0.
+  css-what: '>=8.1.0 <9'
   # GHSA-7w5x-hrqm-74c2 — denial of service via a malformed TOML document.
   # Reaches us only through `markdownlint-cli2`, a dev dependency the `lint:md`
   # gate runs in CI, and only on input the repository controls; the floor is

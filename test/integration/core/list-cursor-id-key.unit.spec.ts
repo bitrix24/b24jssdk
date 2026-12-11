@@ -391,3 +391,30 @@ describe('list helpers cursorIdKey (issue #185)', () => {
     expect(warnings[0]).toMatch(/idKey "WRONG"/)
   })
 })
+
+describe('deal category stage pagination', () => {
+  it.each([undefined, 7])('reads stages in server order for category %s', async (categoryId) => {
+    const method = 'crm.deal.category.stage.list'
+    const stages = ['NEW', 'PREPARATION', 'WON'].map(stageId => ({ stageId }))
+    const offsets: number[] = []
+    const make = async (request: { method: string, params: { pagination: { offset: number } } }) => {
+      const offset = request.params.pagination.offset
+      expect(request.method).toBe(method)
+      expect(request.params).toEqual({
+        filter: [['categoryId', '=', categoryId ?? 0]],
+        pagination: { limit: categoryId === undefined ? 50 : 2, offset }
+      })
+      offsets.push(offset)
+      return { isSuccess: true, getData: () => ({ result: { items: stages.slice(offset, offset + 2) } }) }
+    }
+    const action = new FetchListV3({ actions: { v3: { call: { make } } } } as never, makeLogger().logger)
+    const chunks = []
+    for await (const page of action.make(categoryId === undefined
+      ? { method }
+      : { method, params: { filter: [['categoryId', '=', categoryId]] }, limit: 2 })) {
+      chunks.push(page.splice(0))
+    }
+    expect(chunks).toEqual([stages.slice(0, 2), stages.slice(2)])
+    expect(offsets).toEqual([0, 2])
+  })
+})

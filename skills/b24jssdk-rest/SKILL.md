@@ -11,6 +11,8 @@ Every example uses `$b24` of type `TypeB24`, so the same code runs on `B24Hook`,
 >
 > The `AjaxResult` paging members — `isMore()`, `hasMore()`, `getTotal()`, `getNext()`, `fetchNext()` — are **not** in that set and are not deprecated. They are `restApi:v2`-only; see "restApi:v2 paging members" below.
 
+For `crm.deal.category.stage.list`, v3 `fetchList` reads `result.items` using `pagination.limit` and `pagination.offset` in pipeline order. It defaults to the main pipeline (category 0). Pass `params: { filter: [['categoryId', '=', 7]] }` to read category 7. The method accepts limits from 1 to 100.
+
 ## Pick the API version
 
 The SDK exposes both `v2` and `v3` under `$b24.actions`. **The SDK no longer keeps a hardcoded v3 method allowlist** — the server is the source of truth for which methods exist on a portal (the authoritative list is the portal's own OpenAPI document, `rest.documentation.openapi`). So `$b24.actions.v3.*` will send *any* method to the v3 endpoint; if the method isn't a v3 method, the server returns a `METHODNOTFOUNDEXCEPTION` (a soft error on the `AjaxResult`, not an SDK throw).

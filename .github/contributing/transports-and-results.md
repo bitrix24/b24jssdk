@@ -1,6 +1,6 @@
 # Transports and Results
 
-<sub>Last reviewed: 2026-09-08.</sub>
+<sub>Last reviewed: 2026-12-11.</sub>
 
 > **Agent-facing mirror:** the same area, viewed from the angle of agents writing usage code, lives in [`skills/b24jssdk-rest/SKILL.md`](../../skills/b24jssdk-rest/SKILL.md), [`skills/b24jssdk-filtering/SKILL.md`](../../skills/b24jssdk-filtering/SKILL.md), and [`skills/b24jssdk-core/SKILL.md`](../../skills/b24jssdk-core/SKILL.md). Keep this guide and those skills in sync when the underlying API changes.
 
@@ -81,6 +81,7 @@ if (result.isMore()) {
 
 - Pass the http client (from `b24.getHttpClient(version)`) to `getNext()` — it preserves the same limiter stack.
 - Do **not** loop with raw `start` parameters; use `isMore()` + `getNext()`.
+- For `crm.deal.category.stage.list`, v3 `fetchList` reads `result.items` using `pagination.limit` and `pagination.offset` in pipeline order. It defaults to the main pipeline (category 0). Pass `params: { filter: [['categoryId', '=', 7]] }` to read category 7. The method accepts limits from 1 to 100.
 - **v3 does not support `getNext()`** — it throws `restApi:v3 not support method getNext`. For v3 pagination use `b24.actions.v3.callList.make()` or `b24.actions.v3.fetchList.make()` instead.
 - The legacy shortcuts on `AbstractB24` (`b24.callMethod`, `callListMethod`, `fetchListMethod`, `callBatch`, `callBatchByChunk`) were **removed in 3.0.0** (#277). Use `b24.actions.v{2,3}.*.make(options)`; see the [migration guide](../../docs/content/docs/1.getting-started/3.migration/2.v3.md).
 

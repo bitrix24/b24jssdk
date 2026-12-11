@@ -270,7 +270,7 @@ export type KeysetPaginateStrategy = {
    * to stop pagination — used when the cursor field cannot be read from the
    * response (the loop logs {@link KeysetPaginateStrategy.noCursorWarning}).
    */
-  readNextCursor: (lastItem: Record<string, any>) => number | string | null
+  readNextCursor: (lastItem: Record<string, any>, rowsRead: number) => number | string | null
   /** Logged at `warning` level when `readNextCursor` returns `null`. */
   noCursorWarning: string
   /** Label logged at `error` level when the underlying `call` fails. */
@@ -338,6 +338,7 @@ export async function* keysetPaginate<T = unknown>(
 ): AsyncGenerator<T[]> {
   let cursor = strategy.initialCursor
   let maxPageSize = 0
+  let rowsRead = 0
   let pages = 0
   const maxPages = resolveMaxPages(strategy.actionLabel, strategy.maxPages)
 
@@ -372,6 +373,9 @@ export async function* keysetPaginate<T = unknown>(
       break
     }
 
+    const pageSize = resultData.length
+    const lastItem = resultData[pageSize - 1] as Record<string, any>
+    rowsRead += pageSize
     pages += 1
     yield resultData
     // Again after the page has been handed over. The gap between `yield` and
@@ -382,13 +386,12 @@ export async function* keysetPaginate<T = unknown>(
     // by this check; the correct diagnosis is.
     assertNotAborted(strategy.signal, strategy.actionLabel, strategy.method)
 
-    maxPageSize = Math.max(maxPageSize, resultData.length)
+    maxPageSize = Math.max(maxPageSize, pageSize)
     // Read rather than acted on: the cursor is inspected first, and only then
     // does a short page end the walk. See the note below the cursor checks.
-    const isShortPage = resultData.length < maxPageSize
+    const isShortPage = pageSize < maxPageSize
 
-    const lastItem = resultData[resultData.length - 1] as Record<string, any>
-    const next = lastItem ? strategy.readNextCursor(lastItem) : null
+    const next = lastItem ? strategy.readNextCursor(lastItem, rowsRead) : null
 
     // `readNextCursor` is declared to return `number | string | null`, but the
     // tail walkers read the value straight off the response — `lastItem[

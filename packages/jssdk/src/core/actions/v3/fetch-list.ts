@@ -5,8 +5,9 @@ import { SdkError } from '../../sdk-error'
 import { assertArrayFilter, keysetPaginate, KeysetPaginationError } from './_keyset-paginate'
 import { CURSOR_STALLED_HINT_LIST } from '../_cursor-stalled'
 
+const dealStagesMethod = 'crm.deal.category.stage.list'
+
 export type ActionFetchListV3 = WalkBoundsOptions & {
-  method: string
   /**
    * `filter` is narrowed to the v3 array form here, unlike {@link TypeCallParamsV3},
    * which also accepts the v2 object dialect for backward compatibility.
@@ -28,8 +29,6 @@ export type ActionFetchListV3 = WalkBoundsOptions & {
    * where names are camelCase in both directions.
    */
   cursorIdKey?: string
-  /** Key the rows are nested under in the response, e.g. `items` for CRM items. */
-  customKeyForResult: string
   /**
    * Sent as the `bx24_request_id` query parameter, for tracing. It does **not**
    * deduplicate anything — for that see `idempotencyKey`.
@@ -42,12 +41,15 @@ export type ActionFetchListV3 = WalkBoundsOptions & {
    * `call.make` does not.
    */
   limit?: number
-}
+} & (
+  | { method: typeof dealStagesMethod, customKeyForResult?: string }
+  | { method: string, customKeyForResult: string }
+)
 
 /**
  * Calls a REST API list method and returns an async generator for efficient large data retrieval. `restApi:v3`
  *
- * Iterates through all pages of a v3 list method using keyset (cursor) pagination and yields
+ * Iterates through all pages using offsets for deal category stages and keyset pagination otherwise, yielding
  * each page as an array, allowing callers to process records incrementally without holding the
  * entire dataset in memory. Unlike `CallListV3`, which accumulates all pages before returning,
  * this class exposes an `AsyncGenerator` so processing can begin as soon as the first page
@@ -120,12 +122,15 @@ export class FetchListV3 extends AbstractAction {
 
     const idKey = options?.idKey ?? 'id'
     const cursorIdKey = options?.cursorIdKey ?? idKey
-    const customKeyForResult = options?.customKeyForResult ?? null
+    const isDealStages = options.method === dealStagesMethod
+    const customKeyForResult = options.customKeyForResult ?? (isDealStages ? 'items' : null)
     const params = options?.params ?? {}
 
     // Warn and strip user-provided `order` — cursor pagination requires ordering by cursorIdKey only
     if ('order' in params && params['order']) {
-      this._logger.warning('fetchList.make: user-provided `order` parameter is ignored because cursor-based pagination requires ordering by cursorIdKey. Use `filter` to narrow results instead.').catch(() => {})
+      this._logger.warning(isDealStages
+        ? 'fetchList.make: deal stages are returned in pipeline order; the supplied order is ignored.'
+        : 'fetchList.make: user-provided `order` parameter is ignored because cursor-based pagination requires ordering by cursorIdKey. Use `filter` to narrow results instead.').catch(() => {})
     }
 
     assertArrayFilter(params['filter'], 'fetchList.make')
@@ -144,13 +149,20 @@ export class FetchListV3 extends AbstractAction {
         requestId: options.requestId,
         customKeyForResult,
         initialCursor: 0,
-        // Emulated keyset: append the `[cursorIdKey, '>', cursor]` page filter.
-        buildParams: cursor => ({ ...requestParams, filter: [...requestParams.filter, [cursorIdKey, '>', cursor]] }),
+        // Stage lists accept an offset and a category equality filter, with no caller-defined ordering.
+        buildParams: isDealStages
+          ? offset => ({
+            ...restParams,
+            filter: params.filter ?? [['categoryId', '=', 0]],
+            pagination: { limit: batchSize, offset: Number(offset) }
+          })
+          : cursor => ({ ...requestParams, filter: [...requestParams.filter, [cursorIdKey, '>', cursor]] }),
         // Advance by the numeric id read from the last item via `idKey`. A
         // non-numeric value (almost always an `idKey` that doesn't match the
         // response field — e.g. sorting by `ID` while the response carries a
         // lowercase `id`) stops the walk instead of silently truncating.
-        readNextCursor: (lastItem) => {
+        readNextCursor: (lastItem, rowsRead) => {
+          if (isDealStages) return rowsRead
           const value = Number.parseInt(lastItem[idKey], 10)
           return Number.isFinite(value) ? value : null
         },

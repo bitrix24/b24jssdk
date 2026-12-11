@@ -99,11 +99,11 @@ jobs:
       - name: Install node
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 22
+          node-version: 22.22.3
           cache: pnpm
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Install dependencies on the minimum workspace Node.js version
+        run: pnpm install --frozen-lockfile --config.engine-strict=true --config.node-version="$(node -p 'process.versions.node')"
 
       - name: Prepare
         run: pnpm run dev:prepare

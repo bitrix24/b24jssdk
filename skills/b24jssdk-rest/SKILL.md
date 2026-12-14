@@ -11,7 +11,7 @@ Every example uses `$b24` of type `TypeB24`, so the same code runs on `B24Hook`,
 >
 > The `AjaxResult` paging members — `isMore()`, `hasMore()`, `getTotal()`, `getNext()`, `fetchNext()` — are **not** in that set and are not deprecated. They are `restApi:v2`-only; see "restApi:v2 paging members" below.
 
-For `crm.deal.category.stage.list`, v3 `fetchList` reads `result.items` using `pagination.limit` and `pagination.offset` in pipeline order. It defaults to the main pipeline (category 0). Pass `params: { filter: [['categoryId', '=', 7]] }` to read category 7. The method accepts limits from 1 to 100.
+For `crm.deal.category.stage.list` and `crm.smartprocess<entityTypeId>.category.stage.list`, v3 `fetchList` and `callList` read `result.items` in pipeline order using `pagination.offset` and `limit` (1–100). Pass `params: { filter: ['categoryId', '=', 127] }`. Both actions flatten a single nested equality before sending it. Omitting the filter selects the default deal pipeline (0). Smart processes require an explicit category ID.
 
 ## Pick the API version
 

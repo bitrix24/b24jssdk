@@ -271,6 +271,8 @@ export type KeysetPaginateStrategy = {
    * response (the loop logs {@link KeysetPaginateStrategy.noCursorWarning}).
    */
   readNextCursor: (lastItem: Record<string, any>, rowsRead: number) => number | string | null
+  /** Check a page before exposing it to the consumer. */
+  checkPage?: (rows: unknown[]) => void
   /** Logged at `warning` level when `readNextCursor` returns `null`. */
   noCursorWarning: string
   /** Label logged at `error` level when the underlying `call` fails. */
@@ -375,6 +377,7 @@ export async function* keysetPaginate<T = unknown>(
 
     const pageSize = resultData.length
     const lastItem = resultData[pageSize - 1] as Record<string, any>
+    strategy.checkPage?.(resultData)
     rowsRead += pageSize
     pages += 1
     yield resultData

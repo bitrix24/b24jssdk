@@ -6,7 +6,9 @@ import { assertArrayFilter } from './_keyset-paginate'
 import { CURSOR_STALLED_HINT_LIST } from '../_cursor-stalled'
 import { SdkError } from '../../sdk-error'
 
-type StageMethod = 'crm.deal.category.stage.list' | `crm.smartprocess${number}.category.stage.list`
+const dealStagesMethod = 'crm.deal.category.stage.list'
+
+type StageMethod = typeof dealStagesMethod | `crm.smartprocess${number}.category.stage.list`
 type ListParams = Omit<TypeCallParamsV3, 'pagination' | 'order' | 'filter'>
 
 export type ListOptionsV3 = WalkBoundsOptions & {
@@ -19,13 +21,13 @@ export type ListOptionsV3 = WalkBoundsOptions & {
   /** Requested page size. Defaults to 50. */
   limit?: number
 } & (
-  | { method: 'crm.deal.category.stage.list', customKeyForResult?: string, params?: ListParams & { filter?: StageCategoryFilter | TypeFilterV3 } }
+  | { method: typeof dealStagesMethod, customKeyForResult?: string, params?: ListParams & { filter?: StageCategoryFilter | TypeFilterV3 } }
   | { method: StageMethod, customKeyForResult?: string, params: ListParams & { filter: StageCategoryFilter | TypeFilterV3 } }
   | { method: string, customKeyForResult: string, params?: ListParams & { filter?: TypeFilterV3 } }
 )
 
 function categoryFilter(method: string, filter: unknown): StageCategoryFilter {
-  if (filter === undefined && method === 'crm.deal.category.stage.list') {
+  if (filter === undefined && method === dealStagesMethod) {
     return ['categoryId', '=', 0]
   }
 

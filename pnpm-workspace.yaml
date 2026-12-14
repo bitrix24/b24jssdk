@@ -25,7 +25,7 @@ packages:
 # npm-publish-js-sdk.yml runs). Publishing this package with plain `npm publish`
 # would ship the literal `catalog:` string and break every consumer's install.
 catalog:
-  axios: ^1.20.0
+  axios: ^1.22.0
 
 # Security/audit override pins for transitive dependencies. Each is a floor
 # (`>=fixed-version`) held until the dependency tree resolves that version on its
@@ -136,11 +136,10 @@ overrides:
   # load with `SyntaxError: The requested module 'vite' does not provide an export
   # named 'transformWithOxc'`. Note this only surfaces in `nuxt build`; `nuxt
   # typecheck` never loads the builder, so the typecheck gate cannot catch it.
-  vite: '>=8.1.5 <9'
-  # vite 8 pins rolldown ~1.1.5 while `unplugin` accepts any version, so pnpm
-  # otherwise also installs 1.2.x and the two native ABIs collide inside one worker
-  # process. Same pin as the sibling `bitrix24/b24ui` repo.
-  rolldown: '~1.1.5'
+  vite: '>=8.4.1 <9'
+  # Match Vite's native bundler across the workspace. Vite 8.4 imports
+  # rolldown/experimental/runtime from the 1.3.x line.
+  rolldown: '~1.3.4'
   # Bump this floor in lockstep with the `nuxt` range in the four manifests — see
   # the LOWER BOUND note above for why a lagging floor is silent.
   nuxt: '>=4.5.2 <5'
@@ -183,8 +182,12 @@ overrides:
   # the split visible here. Collapsing the tree onto one copy is the fix; avoiding
   # the composable would only hide the next symptom of the same duplication.
   vue: '>=3.5.43 <4'
+  # readdir-glob uses the named Minimatch export, also present in v11.
+  'readdir-glob>minimatch': '>=11.0.8 <12'
+  # Nuxt Content supports Zod 4, which docs already use for collection schemas.
+  '@nuxt/content>zod': '>=4.6.6 <5'
   # GHSA-vmf3-w455-68vh — tar parser interpretation differential (file smuggling)
-  tar: '>=7.5.16 <8'
+  tar: '>=8.0.2 <9'
   # GHSA-v6wh-96g9-6wx3 — launch-editor NTLMv2 hash disclosure via UNC path (Windows)
   launch-editor: '>=2.14.1 <3'
   # GHSA-6v5v-wf23-fmfq — markdown-it quadratic-complexity DoS in smartquotes

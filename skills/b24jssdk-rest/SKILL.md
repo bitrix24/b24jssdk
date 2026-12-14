@@ -11,6 +11,8 @@ Every example uses `$b24` of type `TypeB24`, so the same code runs on `B24Hook`,
 >
 > The `AjaxResult` paging members — `isMore()`, `hasMore()`, `getTotal()`, `getNext()`, `fetchNext()` — are **not** in that set and are not deprecated. They are `restApi:v2`-only; see "restApi:v2 paging members" below.
 
+For `crm.deal.category.stage.list` and `crm.smartprocess<entityTypeId>.category.stage.list`, v3 `fetchList` and `callList` read `result.items` in pipeline order using `pagination.offset` and `limit` (1–100). Pass `params: { filter: ['categoryId', '=', 127] }`. Both actions flatten a single nested equality before sending it. Omitting the filter selects the default deal pipeline (0). Smart processes require an explicit category ID.
+
 ## Pick the API version
 
 The SDK exposes both `v2` and `v3` under `$b24.actions`. **The SDK no longer keeps a hardcoded v3 method allowlist** — the server is the source of truth for which methods exist on a portal (the authoritative list is the portal's own OpenAPI document, `rest.documentation.openapi`). So `$b24.actions.v3.*` will send *any* method to the v3 endpoint; if the method isn't a v3 method, the server returns a `METHODNOTFOUNDEXCEPTION` (a soft error on the `AjaxResult`, not an SDK throw).

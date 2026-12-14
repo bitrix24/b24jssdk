@@ -15,6 +15,7 @@
  * are exercised against a mock `call.make`.
  */
 import { describe, it, expect } from 'vitest'
+import { B24Hook } from '../../../packages/jssdk/src/'
 import { FetchListV2 } from '../../../packages/jssdk/src/core/actions/v2/fetch-list'
 import { CallListV2 } from '../../../packages/jssdk/src/core/actions/v2/call-list'
 import { FetchListV3 } from '../../../packages/jssdk/src/core/actions/v3/fetch-list'
@@ -389,5 +390,99 @@ describe('list helpers cursorIdKey (issue #185)', () => {
     expect(calls).toBe(1)
     expect(warnings).toHaveLength(1)
     expect(warnings[0]).toMatch(/idKey "WRONG"/)
+  })
+})
+
+describe('CRM category stage pagination', () => {
+  const deal = 'crm.deal.category.stage.list'
+  const spa = 'crm.smartprocess1038.category.stage.list'
+  const stages = ['NEW', 'PREPARATION', 'WON'].map(stageId => ({ stageId }))
+
+  function portal(categoryId: number, ignoreOffset = false) {
+    const offsets: number[] = []
+    const make = async (request: { params: { pagination: { offset: number } } }) => {
+      const offset = request.params.pagination.offset
+      expect(request.params).toEqual({
+        filter: ['categoryId', '=', categoryId],
+        pagination: { limit: 50, offset }
+      })
+      offsets.push(offset)
+      const start = ignoreOffset ? 0 : offset
+      const items = stages.slice(start, start + 2)
+      return { isSuccess: true, getData: () => ({ result: { items } }) }
+    }
+    return { b24: { actions: { v3: { call: { make } } } } as never, offsets }
+  }
+
+  it.each([deal, spa] as const)('streams %s with a single equality and tracks rows before yield', async (method) => {
+    const { b24, offsets } = portal(7)
+    const action = new FetchListV3(b24, makeLogger().logger)
+    const chunks = []
+    for await (const page of action.make({ method, params: { filter: [['categoryId', '=', 7]] } })) {
+      chunks.push(page.splice(0))
+    }
+    expect(chunks).toEqual([stages.slice(0, 2), stages.slice(2)])
+    expect(offsets).toEqual([0, 2])
+  })
+
+  it.each([deal, spa] as const)('collects %s with a flat filter and reports progress', async (method) => {
+    const { b24, offsets } = portal(127)
+    const action = new CallListV3(b24, makeLogger().logger)
+    const counts: number[] = []
+    const result = await action.make({
+      method,
+      params: { filter: ['categoryId', '=', 127] },
+      progress: ({ rows }) => counts.push(rows)
+    })
+    expect(result.getData()).toEqual(stages)
+    expect(counts).toEqual([2, 3])
+    expect(offsets).toEqual([0, 2])
+  })
+
+  it('sends a flat category filter through the v3 HTTP transport', async () => {
+    const bodies: unknown[] = []
+    const client = new B24Hook(
+      { b24Url: 'https://example.bitrix24.com', userId: 1, secret: 'secret' },
+      {
+        httpOptions: {
+          adapter: async (config) => {
+            bodies.push(JSON.parse(config.data))
+            return { config, status: 200, statusText: 'OK', headers: {}, data: { result: { items: [] } } }
+          }
+        }
+      }
+    )
+    try {
+      await client.actions.v3.fetchList.make({ method: deal }).next()
+      await client.actions.v3.callList.make({ method: deal })
+      await client.actions.v3.fetchList.make({ method: spa, params: { filter: [['categoryId', '=', 127]] } }).next()
+      expect(bodies).toEqual([0, 0, 127].map(categoryId => ({
+        filter: ['categoryId', '=', categoryId],
+        pagination: { limit: 50, offset: 0 }
+      })))
+    } finally {
+      client.destroy()
+    }
+  })
+
+  it('rejects a missing SPA category and invalid or ambiguous conditions before the request', async () => {
+    const { b24, offsets } = portal(0)
+    const action = new CallListV3(b24, makeLogger().logger)
+    const error = { code: 'JSSDK_ACTION_INVALID_STAGE_FILTER' }
+    // @ts-expect-error Smart processes require an explicit pipeline, also checked for JavaScript callers.
+    await expect(action.make({ method: spa })).rejects.toMatchObject(error)
+    await expect(action.make({ method: deal, params: { filter: [['id', '=', 1]] } })).rejects.toMatchObject(error)
+    await expect(action.make({ method: deal, params: { filter: [['categoryId', '>', 0]] } })).rejects.toMatchObject(error)
+    await expect(action.make({ method: deal, params: { filter: [['categoryId', '=', 1], ['categoryId', '=', 2]] } })).rejects.toMatchObject(error)
+    expect(offsets).toEqual([])
+  })
+
+  it('rejects a repeated page before yielding duplicates when the portal ignores offset', async () => {
+    const { b24, offsets } = portal(7, true)
+    const action = new FetchListV3(b24, makeLogger().logger)
+    const stream = action.make({ method: deal, params: { filter: ['categoryId', '=', 7] }, maxPages: 3 })
+    await stream.next()
+    await expect(stream.next()).rejects.toMatchObject({ code: 'JSSDK_ACTION_CURSOR_STALLED' })
+    expect(offsets).toEqual([0, 2])
   })
 })

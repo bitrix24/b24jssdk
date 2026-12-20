@@ -131,10 +131,16 @@ export function parseErrorPayload(
   }
 
   // restApi:v2 — `error` is the code itself, with the text alongside it.
-  if (responseData.error && typeof responseData.error === 'string') {
+  if (typeof responseData.error === 'string') {
+    const { error, error_description: description } = responseData as TypeDescriptionError
+    // Some v2 methods return only a description alongside an empty error code.
+    if (error === '' && (typeof description !== 'string' || !description.trim())) {
+      return undefined
+    }
+
     return {
-      code: responseData.error !== '0' ? responseData.error : fallbackCode,
-      description: (responseData as TypeDescriptionError)?.error_description ?? fallbackDescription,
+      code: error === '' || error === '0' ? fallbackCode : error,
+      description: description ?? fallbackDescription,
       isV3Envelope: false
     }
   }

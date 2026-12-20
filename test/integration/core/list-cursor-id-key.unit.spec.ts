@@ -391,3 +391,28 @@ describe('list helpers cursorIdKey (issue #185)', () => {
     expect(warnings[0]).toMatch(/idKey "WRONG"/)
   })
 })
+
+describe('v2 list resume filter', () => {
+  for (const Action of [CallListV2, FetchListV2]) {
+    it.each([60, '60', '0060'])('resumes ' + Action.name + ' after %j without mutating caller filters', async (start) => {
+      const items = rows(120, 'id')
+      const { b24, calls } = makeB24({ version: 'v2', customKey: 'tasks', items, idField: 'id' })
+      const action = new Action(b24, makeLogger().logger)
+      const filter = Object.freeze({ '>ID': start, 'STATUS': 2 })
+      const options = {
+        method: 'tasks.task.list', params: { filter },
+        idKey: 'id', cursorIdKey: 'ID', customKeyForResult: 'tasks'
+      }
+      const collected: Item[] = []
+      if (action instanceof CallListV2) {
+        const result = await action.make<Item>(options)
+        expect(result.isSuccess).toBe(true)
+        collected.push(...result.getData()!)
+      } else {
+        for await (const page of action.make<Item>(options)) collected.push(...page)
+      }
+      expect(calls.map(call => call.filter)).toEqual([{ '>ID': 60, 'STATUS': 2 }, { '>ID': 110, 'STATUS': 2 }])
+      expect(collected).toEqual(items.slice(60))
+    })
+  }
+})

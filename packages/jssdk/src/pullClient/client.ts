@@ -5,6 +5,7 @@ import { Text } from '../tools/text'
 import { Browser } from '../tools/browser'
 import { redactSensitiveParams, redactSensitiveUrl, REDACTED_PLACEHOLDER } from '../core/http/redact'
 import { StorageManager } from './storage-manager'
+import { ErrorNotConnected } from './errors'
 import { JsonRpc } from './json-rpc'
 import { SdkError } from '../core/sdk-error'
 import { SharedConfig } from './shared-config'
@@ -15,7 +16,7 @@ import type { LiteIncomingMessage, LiteReceiver } from './protobuf-lite/messages
 import { CloseReasons, ConnectionType, PullStatus, RpcMethod, SenderType, ServerMode, SubscriptionType, SystemCommands, LsKeys } from '../types/pull'
 import { WebSocketConnector } from './web-socket-connector'
 import { LongPollingConnector } from './long-polling-connector'
-import type { StorageManagerParams, TypePullClientParams, TypePullClientSession, TypeStorageManager, SharedConfigParams, TypeChannelManagerParams, TypeConnector, RpcError, TypePullClientConfig, TypePullMessage, TypeSubscriptionOptions, TypeSubscriptionCommandHandler, TypePullClientEmitConfig, CommandHandlerFunctionV1, CommandHandlerFunctionV2, ConnectorParent, UserStatusCallback, TypePublicIdDescriptor, TypePullClientMessageBatch, TypeChanel, TypeSessionEvent, TypePullClientMessageBody } from '../types/pull'
+import type { StorageManagerParams, TypePullClientParams, TypePullClientSession, TypeStorageManager, SharedConfigParams, TypeChannelManagerParams, TypeConnector, TypePullClientConfig, TypePullMessage, TypeSubscriptionOptions, TypeSubscriptionCommandHandler, TypePullClientEmitConfig, CommandHandlerFunctionV1, CommandHandlerFunctionV2, ConnectorParent, UserStatusCallback, TypePublicIdDescriptor, TypePullClientMessageBatch, TypeChanel, TypeSessionEvent, TypePullClientMessageBody } from '../types/pull'
 import type { TypeB24 } from '../types/b24'
 import type { AjaxResult } from '../core/http/ajax-result'
 import type { SuccessPayload } from '../types/payloads'
@@ -62,7 +63,7 @@ export class PullClient implements ConnectorParent {
   private _enabled: boolean
 
   private _unloading: boolean = false
-  private _starting: boolean = false
+  private _stopped: boolean = false
   private _debug: boolean = false
   private _connectionAttempt: number = 0
   private _connectionType: ConnectionType = ConnectionType.WebSocket
@@ -159,20 +160,16 @@ export class PullClient implements ConnectorParent {
   private _userStatusCallbacks: Record<number, UserStatusCallback[]> = {}
 
   private _connectPromise: null | {
-    resolve: (response: any) => void
-    reject: (error: string | RpcError | Error) => void
+    promise: Promise<void>
+    resolve: () => void
+    reject: (error: unknown) => void
   } = null
 
   private _startingPromise: null | Promise<boolean> = null
+  private _rejectStart: null | ((error: unknown) => void) = null
 
-  // Monotonic token bumped on every start() and on destroy(). start()'s
-  // loadConfig()/connect() continuations capture the value at kick-off and bail
-  // if it no longer matches — deterministically neutralising an in-flight start()
-  // when destroy() (or a fresh start()) supersedes it, even for overlapping
-  // start/destroy/start. The underlying rest transport
-  // (this._restClient.actions.v2.call.make) does not accept an AbortSignal, so
-  // this generation-token approach is used instead of an AbortController; the
-  // network round-trip itself is not cancelled (remaining follow-up). (#222)
+  // REST has no AbortSignal. Invalidate both success and failure continuations
+  // on stop, even if another start has already cleared the stopped flag.
   private _startGeneration: number = 0
   // endregion ////
 
@@ -298,12 +295,7 @@ export class PullClient implements ConnectorParent {
   destroy(): void {
     this._disposed = true
 
-    // Invalidate any in-flight start() continuation (#222).
-    this._startGeneration++
-
     this.stop(CloseReasons.NORMAL_CLOSURE, 'manual stop')
-
-    this.removeAllWindowListeners()
 
     // Drop the cached pull config on teardown: it holds the push `jwt` and the
     // channel signatures, which must not linger in localStorage after the client
@@ -602,6 +594,7 @@ export class PullClient implements ConnectorParent {
    * Connects the client and begins receiving events.
    *
    * @param config
+   * @throws Rejects with `PULL_STOPPED` if stop() interrupts the attempt.
    * @throws Rejects with `{ ex: { error: 'PULL_DISPOSED' } }` when called after
    *   `destroy()` — a destroyed client cannot be restarted; create a new instance.
    */
@@ -627,8 +620,12 @@ export class PullClient implements ConnectorParent {
       return Promise.resolve(true)
     }
 
-    if (this._starting && this._startingPromise) {
+    if (this._startingPromise) {
       return this._startingPromise
+    }
+    if (this._connectPromise) {
+      await this._connectPromise.promise
+      return true
     }
 
     if (!this._userId) {
@@ -673,40 +670,36 @@ export class PullClient implements ConnectorParent {
       this._session.mid = oldSession['mid']
     }
 
-    this._starting = true
-    // Capture the current generation; a destroy() or a newer start() bumps
-    // _startGeneration and the continuation below bails (#222).
-    const startGeneration = ++this._startGeneration
-    return (this._startingPromise = new Promise((resolve, reject) => {
-      this.loadConfig('client_start')
+    return this.beginStart('client_start', allowConfigCaching)
+  }
+
+  private beginStart(reason: string, allowConfigCaching: boolean): Promise<boolean> {
+    this._stopped = false
+    this._connectionAttempt = 0
+    const generation = ++this._startGeneration
+    this.clearAllTimers()
+    this.removeAllWindowListeners()
+
+    this._startingPromise = new Promise<boolean>((resolve, reject) => {
+      this._rejectStart = reject
+      this.loadConfig(reason)
         .then((config) => {
-          // Abort the continuation if the client was destroyed or superseded
-          // while loadConfig()'s network round-trip was in flight. The
-          // _disposed guards inside setConfig/init/connect are a second line of
-          // defence; this bails deterministically and rejects the start (#222).
-          if (this._disposed || this._startGeneration !== startGeneration) {
-            this._starting = false
-            reject({
-              ex: {
-                error: 'PULL_DISPOSED',
-                error_description: 'PullClient has been destroyed; create a new instance'
-              }
-            })
+          if (generation !== this._startGeneration) {
+            reject({ ex: { error: 'PULL_DISPOSED', error_description: 'Pull start superseded' } })
             return
           }
 
-          this.setConfig(config as TypePullClientConfig, allowConfigCaching)
+          this.setConfig(config, allowConfigCaching)
           this.init()
           this.updateWatch(true)
           this.startCheckConfig()
-
-          this.connect().then(
-            () => resolve(true),
-            error => reject(error)
-          )
+          this.connect().then(() => resolve(true), reject)
         })
         .catch((error) => {
-          this._starting = false
+          if (generation !== this._startGeneration) {
+            reject(error)
+            return
+          }
           this.status = PullStatus.Offline
           this.stopCheckConfig()
           this.getLogger().error(
@@ -715,7 +708,13 @@ export class PullClient implements ConnectorParent {
           ).catch(() => {})
           reject(error)
         })
-    }))
+    }).finally(() => {
+      if (generation === this._startGeneration) {
+        this._startingPromise = null
+        this._rejectStart = null
+      }
+    })
+    return this._startingPromise
   }
 
   /**
@@ -730,61 +729,46 @@ export class PullClient implements ConnectorParent {
       return
     }
 
-    if (this._restartTimeout) {
-      clearTimeout(this._restartTimeout)
-      this._restartTimeout = null
-    }
-
-    this.getLogger().debug(
-      `${Text.getDateForLog()}: Pull: restarting with code ${disconnectCode}`
-    ).catch(() => {})
-
-    this.disconnect(disconnectCode, disconnectReason)
-
-    if (this._storage) {
-      this._storage.remove(LsKeys.PullConfig)
-    }
-
+    this.stop(disconnectCode, disconnectReason)
+    this._storage?.remove(LsKeys.PullConfig)
     this._config = null
 
-    const loadConfigReason = `${disconnectCode}_${disconnectReason.replaceAll(' ', '_')}`
-    this.loadConfig(loadConfigReason).then(
-      (config) => {
-        this.setConfig(config, true)
-        this.updateWatch()
-        this.startCheckConfig()
-        this.connect().catch((error) => {
-          this.getLogger().error('restart error', { error }).catch(() => {})
-        })
-      },
-      (error) => {
-        this.getLogger().error(
-          `${Text.getDateForLog()}: Pull: could not read push-server config `,
-          { error }
-        ).catch(() => {})
-
-        this.status = PullStatus.Offline
-        if (this._reconnectTimeout) {
-          clearTimeout(this._reconnectTimeout)
-          this._reconnectTimeout = null
-        }
-
-        if (error?.status == 401 || error?.status == 403) {
-          this.stopCheckConfig()
-          this.onCustomEvent('onPullError', ['AUTHORIZE_ERROR'])
-        }
+    const reason = `${disconnectCode}_${disconnectReason.replaceAll(' ', '_')}`
+    const pending = this.beginStart(reason, true)
+    const generation = this._startGeneration
+    pending.catch((error) => {
+      if (generation !== this._startGeneration) {
+        return
       }
-    )
+      this.getLogger().error('restart error', { error }).catch(() => {})
+      if (error?.status == 401 || error?.status == 403) {
+        this.stopCheckConfig()
+        this.onCustomEvent('onPullError', ['AUTHORIZE_ERROR'])
+      }
+    })
   }
 
   public stop(
     disconnectCode: number | CloseReasons = CloseReasons.NORMAL_CLOSURE,
     disconnectReason: string = 'manual stop'
   ): void {
+    this._stopped = true
+    this._startGeneration++
+    const error = this._disposed
+      ? { ex: { error: 'PULL_DISPOSED', error_description: 'PullClient has been destroyed; create a new instance' } }
+      : { ex: { error: 'PULL_STOPPED', error_description: 'PullClient has been stopped' } }
+    this._rejectStart?.(error)
+    this._rejectStart = null
+    this._startingPromise = null
+    this._connectPromise?.reject(error)
+    this._connectPromise = null
+    this.removeAllWindowListeners()
     this.disconnect(disconnectCode, disconnectReason)
-
-    this.stopCheckConfig()
-
+    // A WebSocket probe can be in flight while long polling is active.
+    if (this._connectionType === ConnectionType.LongPolling) {
+      this._connectors.webSocket?.disconnect(disconnectCode, disconnectReason)
+    }
+    this.status = PullStatus.Offline
     this.clearAllTimers()
   }
 
@@ -1092,24 +1076,19 @@ export class PullClient implements ConnectorParent {
     userId: number,
     callback: UserStatusCallback
   ): Promise<void> {
-    return new Promise((resolve, reject) => {
-      this._jsonRpcAdapter
-        ?.executeOutgoingRpcCommand(RpcMethod.SubscribeStatusChange, {
-          userId
-        })
-        .then(() => {
-          if (!this._userStatusCallbacks[userId]) {
-            this._userStatusCallbacks[userId] = []
-          }
-
-          if (Type.isFunction(callback)) {
-            this._userStatusCallbacks[userId].push(callback)
-          }
-
-          return resolve()
-        })
-        .catch(error => reject(error))
-    })
+    const adapter = this._jsonRpcAdapter
+    if (!adapter || !this.isConnected()) {
+      throw new ErrorNotConnected('websocket is not connected')
+    }
+    const generation = this._startGeneration
+    await adapter.executeOutgoingRpcCommand(RpcMethod.SubscribeStatusChange, { userId })
+    if (generation !== this._startGeneration) {
+      throw new ErrorNotConnected('Pull client stopped during subscription')
+    }
+    if (Type.isFunction(callback)) {
+      this._userStatusCallbacks[userId] ??= []
+      this._userStatusCallbacks[userId].push(callback)
+    }
   }
 
   /**
@@ -1872,9 +1851,11 @@ export class PullClient implements ConnectorParent {
         this._jsonRpcAdapter?.executeOutgoingRpcCommand(
           RpcMethod.SubscribeStatusChange,
           {
-            userId: userId
+            userId: Number(userId)
           }
-        )
+        ).catch((error) => {
+          this.getLogger().error('Pull: could not restore user status subscription', { error }).catch(() => {})
+        })
       }
     }
   }
@@ -2103,6 +2084,8 @@ export class PullClient implements ConnectorParent {
 
   // region Connect|ReConnect|DisConnect ////
   private disconnect(disconnectCode: number, disconnectReason: string): void {
+    this._connectPromise?.reject(new ErrorNotConnected(disconnectReason))
+    this._connectPromise = null
     if (this.connector) {
       this._isManualDisconnect = true
       this.connector.disconnect(disconnectCode, disconnectReason)
@@ -2121,7 +2104,7 @@ export class PullClient implements ConnectorParent {
    * @param connectionDelay
    */
   private scheduleReconnect(connectionDelay: number = 0): void {
-    if (this._disposed || !this._enabled) {
+    if (this._disposed || this._stopped || !this._enabled) {
       return
     }
 
@@ -2163,7 +2146,7 @@ export class PullClient implements ConnectorParent {
   }
 
   private scheduleRestoreWebSocketConnection(): void {
-    if (this._disposed) {
+    if (this._disposed || this._stopped) {
       return
     }
 
@@ -2185,11 +2168,15 @@ export class PullClient implements ConnectorParent {
    * @returns {Promise}
    */
   private async connect(): Promise<void> {
-    if (this._disposed || !this._enabled) {
-      return Promise.reject()
+    const connector = this.connector
+    if (this._disposed || this._stopped || !this._enabled || !connector) {
+      throw new ErrorNotConnected('Pull connector unavailable')
     }
-    if (this.connector?.connected) {
-      return Promise.resolve()
+    if (connector.connected) {
+      return
+    }
+    if (this._connectPromise) {
+      return this._connectPromise.promise
     }
 
     if (this._reconnectTimeout) {
@@ -2197,15 +2184,33 @@ export class PullClient implements ConnectorParent {
       this._reconnectTimeout = null
     }
 
-    this.status = PullStatus.Connecting
-    this._connectionAttempt++
-    return new Promise((resolve, reject) => {
-      this._connectPromise = {
-        resolve,
-        reject
-      }
-      this.connector?.connect()
+    let resolve!: () => void
+    let reject!: (error: unknown) => void
+    const promise = new Promise<void>((ok, fail) => {
+      resolve = ok
+      reject = fail
     })
+    const attempt = { promise, resolve, reject }
+    this._connectPromise = attempt
+    this._isManualDisconnect = false
+    this._connectionAttempt++
+    try {
+      this.status = PullStatus.Connecting
+      // A status subscriber can stop the client synchronously.
+      if (this._connectPromise === attempt) {
+        connector.connect()
+      }
+    } catch (error) {
+      this.status = PullStatus.Offline
+      reject(error)
+    }
+    try {
+      await promise
+    } finally {
+      if (this._connectPromise === attempt) {
+        this._connectPromise = null
+      }
+    }
   }
 
   /**
@@ -2218,7 +2223,7 @@ export class PullClient implements ConnectorParent {
     disconnectReason: string,
     restartDelay: number = 0
   ): void {
-    if (this._disposed) {
+    if (this._disposed || this._stopped) {
       return
     }
 
@@ -2394,7 +2399,6 @@ export class PullClient implements ConnectorParent {
   // region onLongPolling ////
   private onLongPollingOpen(): void {
     this._unloading = false
-    this._starting = false
     this._connectionAttempt = 0
     this._isManualDisconnect = false
     this.status = PullStatus.Online
@@ -2404,7 +2408,7 @@ export class PullClient implements ConnectorParent {
       this.scheduleRestoreWebSocketConnection()
     }
     if (this._connectPromise) {
-      this._connectPromise.resolve({})
+      this._connectPromise.resolve()
     }
   }
 
@@ -2433,7 +2437,6 @@ export class PullClient implements ConnectorParent {
    * @param error
    */
   private onLongPollingError(error: Error): void {
-    this._starting = false
     if (this._connectionType === ConnectionType.LongPolling) {
       this.status = PullStatus.Offline
     }
@@ -2460,6 +2463,9 @@ export class PullClient implements ConnectorParent {
   private onWebSocketBlockChanged(response: {
     isWebSocketBlocked: boolean
   }): void {
+    if (this._disposed || this._stopped) {
+      return
+    }
     const isWebSocketBlocked = response.isWebSocketBlocked
 
     if (
@@ -2496,7 +2502,6 @@ export class PullClient implements ConnectorParent {
 
   private onWebSocketOpen(): void {
     this._unloading = false
-    this._starting = false
     this._connectionAttempt = 0
     this._isManualDisconnect = false
     this.status = PullStatus.Online
@@ -2519,7 +2524,7 @@ export class PullClient implements ConnectorParent {
     }
     this.logToConsole('Pull: Websocket connection with push-server opened')
     if (this._connectPromise) {
-      this._connectPromise.resolve({})
+      this._connectPromise.resolve()
     }
 
     this.restoreUserStatusSubscription()
@@ -2562,7 +2567,6 @@ export class PullClient implements ConnectorParent {
    * @param error
    */
   private onWebSocketError(error: Error): void {
-    this._starting = false
     if (this._connectionType === ConnectionType.WebSocket) {
       this.status = PullStatus.Offline
     }
@@ -2797,14 +2801,14 @@ export class PullClient implements ConnectorParent {
 
   // region Events.Status /////
   private onOffline(): void {
-    if (this._disposed) {
+    if (this._disposed || this._stopped) {
       return
     }
     this.disconnect(CloseReasons.NORMAL_CLOSURE, 'offline')
   }
 
   private onOnline(): void {
-    if (this._disposed) {
+    if (this._disposed || this._stopped) {
       return
     }
     this.connect().catch((error) => {
@@ -2813,6 +2817,9 @@ export class PullClient implements ConnectorParent {
   }
 
   private onBeforeUnload(): void {
+    if (this._disposed || this._stopped) {
+      return
+    }
     this._unloading = true
 
     this.persistSession()
@@ -2850,7 +2857,7 @@ export class PullClient implements ConnectorParent {
    * @param delay
    */
   private sendPullStatusDelayed(status: PullStatus, delay: number): void {
-    if (this._disposed) {
+    if (this._disposed || this._stopped) {
       return
     }
 
@@ -2902,7 +2909,7 @@ export class PullClient implements ConnectorParent {
    * @param force
    */
   private updateWatch(force: boolean = false): void {
-    if (this._disposed) {
+    if (this._disposed || this._stopped) {
       return
     }
 
@@ -2959,7 +2966,7 @@ export class PullClient implements ConnectorParent {
   }
 
   private updatePingWaitTimeout(): void {
-    if (this._disposed) {
+    if (this._disposed || this._stopped) {
       return
     }
 

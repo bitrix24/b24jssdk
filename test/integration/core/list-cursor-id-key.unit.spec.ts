@@ -477,6 +477,18 @@ describe('CRM category stage pagination', () => {
     expect(offsets).toEqual([])
   })
 
+  it.each([undefined, '', 42])('rejects an invalid stageId (%s) before exposing the page', async (stageId) => {
+    const make = async () => ({
+      isSuccess: true,
+      getData: () => ({ result: { items: [{ stageId: 'NEW' }, { stageId }] } })
+    })
+    const b24 = { actions: { v3: { call: { make } } } } as never
+    const { logger } = makeLogger()
+    const error = { code: 'JSSDK_ACTION_INVALID_STAGE_ID' }
+    await expect(new FetchListV3(b24, logger).make({ method: deal }).next()).rejects.toMatchObject(error)
+    await expect(new CallListV3(b24, logger).make({ method: deal })).rejects.toMatchObject(error)
+  })
+
   it('rejects a repeated page before yielding duplicates when the portal ignores offset', async () => {
     const { b24, offsets } = portal(7, true)
     const action = new FetchListV3(b24, makeLogger().logger)

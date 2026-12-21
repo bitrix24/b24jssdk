@@ -80,7 +80,13 @@ export function listPagination(
       checkPage(rows) {
         for (const row of rows) {
           const stageId = (row as { stageId?: unknown })?.stageId
-          if (typeof stageId !== 'string') continue
+          if (typeof stageId !== 'string' || stageId.length === 0) {
+            throw new SdkError({
+              code: 'JSSDK_ACTION_INVALID_STAGE_ID',
+              description: `${actionLabel}: a stage is missing a non-empty string stageId. Pagination cannot verify progress.`,
+              status: 500
+            })
+          }
           if (seen.has(stageId)) {
             throw new SdkError({
               code: 'JSSDK_ACTION_CURSOR_STALLED',

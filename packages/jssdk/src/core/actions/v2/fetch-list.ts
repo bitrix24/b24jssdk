@@ -6,6 +6,7 @@ import { AbstractAction } from '../abstract-action'
 import { SdkError } from '../../sdk-error'
 import { cursorStalledError, cursorWentBackwardsError, CURSOR_STALLED_HINT_LIST } from '../_cursor-stalled'
 import { cursorProgressed } from '../_cursor-progress'
+import { createListFilter } from './_list-filter'
 import { warnOnShadowedUppercaseParams } from './_uppercase-list-params'
 
 export type ActionFetchListV2 = WalkBoundsOptions & {
@@ -122,7 +123,7 @@ export class FetchListV2 extends AbstractAction {
     const idKey = options?.idKey ?? 'ID'
     const cursorIdKey = options?.cursorIdKey ?? idKey
     const customKeyForResult = options?.customKeyForResult ?? null
-    const params = options?.params ?? {}
+    const params: TypeCallParamsV2 = options?.params ?? {}
 
     // Warn and strip user-provided `order` — cursor pagination requires ordering by cursorIdKey only
     if ('order' in params && params['order']) {
@@ -134,7 +135,7 @@ export class FetchListV2 extends AbstractAction {
     const requestParams: TypeCallParamsV2 & { filter: TypeFilterV2 } = {
       ...restParams,
       order: { [cursorIdKey]: 'ASC' },
-      filter: { ...(params['filter'] || {}), [moreIdKey]: 0 },
+      filter: createListFilter(params.filter, moreIdKey),
       start: -1
     }
 

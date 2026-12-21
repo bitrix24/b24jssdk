@@ -12,6 +12,8 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { PullClient } from '../../../packages/jssdk/src/pullClient/client'
+import { WebSocketConnector } from '../../../packages/jssdk/src/pullClient/web-socket-connector'
+import { SubscriptionType } from '../../../packages/jssdk/src/types/pull'
 import type { TypeB24 } from '../../../packages/jssdk/src/types/b24'
 // Installing these by descriptor, and restoring the original, is what keeps this
 // file independent of the order the suite runs its files in — see
@@ -289,7 +291,6 @@ describe('PullClient in-flight start() abort (#222 D3)', () => {
     // Simulate the in-flight reset that lets a fresh start() supersede the first
     // WITHOUT destroy(), so _disposed stays false: the second start() bumps the
     // generation and begins its own loadConfig.
-    internal._starting = false
     internal._startingPromise = null
     const secondStart = client.start()
     secondStart.catch(() => {})
@@ -310,3 +311,184 @@ describe('PullClient in-flight start() abort (#222 D3)', () => {
   })
 })
 // endregion ////
+
+describe('PullClient stop and reconnect', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    installWindowStub()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    clearGlobals()
+  })
+
+  it.each(['resolve', 'reject'])('ignores a late config %s across stop and a new start', async (outcome) => {
+    const client = createClient()
+    const internal = client as any
+    let finish!: () => void
+    let resume!: (config: any) => void
+    internal.loadConfig = vi.fn()
+      .mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finish = () => outcome === 'resolve' ? resolve(VALID_CONFIG) : reject(new Error('late'))
+      }))
+      .mockImplementation(() => new Promise((resolve) => { resume = resolve }))
+    internal.setConfig = vi.fn()
+    internal.connect = vi.fn().mockResolvedValue(undefined)
+    const cancelled = client.start().catch(e => e.ex?.error)
+    client.stop()
+    const next = client.start()
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+    const same = client.start()
+    expect(internal.loadConfig).toHaveBeenCalledTimes(2)
+    expect(internal.setConfig).not.toHaveBeenCalled()
+    resume(VALID_CONFIG)
+    expect(await Promise.all([cancelled, next, same])).toEqual(['PULL_STOPPED', true, true])
+    expect(internal.connect).toHaveBeenCalledTimes(1)
+    client.destroy()
+  })
+
+  it('settles a pending handshake and stays offline across online events and reconnect timers', async () => {
+    const client = createClient()
+    const internal = client as any
+    internal.loadConfig = vi.fn().mockResolvedValue(VALID_CONFIG)
+    internal.setConfig = vi.fn()
+    const transport = { connect: vi.fn(), disconnect: vi.fn(), connected: false }
+    vi.spyOn(client, 'connector', 'get').mockReturnValue(transport as any)
+    const cancelled = vi.fn()
+    client.start().catch(cancelled)
+    await vi.advanceTimersByTimeAsync(0)
+    internal.onOnline()
+    expect(transport.connect).toHaveBeenCalledTimes(1)
+    internal.scheduleReconnect(1)
+    client.stop()
+    internal.onOnline()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(cancelled).toHaveBeenCalledWith(expect.objectContaining({ ex: expect.objectContaining({ error: 'PULL_STOPPED' }) }))
+    expect(client.status).toBe('offline')
+    expect(transport.connect).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+    client.destroy()
+  })
+
+  it('cannot resurrect a stopped client from a pending restart', async () => {
+    const client = createClient()
+    const internal = client as any
+    internal.loadConfig = vi.fn().mockResolvedValue(VALID_CONFIG)
+    internal.setConfig = vi.fn()
+    internal.connect = vi.fn().mockResolvedValue(undefined)
+    client.restart()
+    client.stop()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(internal.setConfig).not.toHaveBeenCalled()
+    expect(internal.connect).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+    client.destroy()
+  })
+
+  it('can retry after a synchronous transport failure', async () => {
+    const client = createClient()
+    const internal = client as any
+    internal.loadConfig = vi.fn().mockResolvedValue(VALID_CONFIG)
+    internal.setConfig = vi.fn()
+    const connect = vi.fn().mockImplementationOnce(() => {
+      throw new Error('bad path')
+    })
+      .mockImplementationOnce(() => internal.onWebSocketOpen())
+    vi.spyOn(client, 'connector', 'get').mockReturnValue({ connect, disconnect: vi.fn() } as any)
+    await expect(client.start()).rejects.toThrow('bad path')
+    await expect(client.start()).resolves.toBe(true)
+    expect(internal._windowListeners).toHaveLength(3)
+    client.destroy()
+  })
+
+  it('rejects a status subscription before start instead of leaving it pending', async () => {
+    const client = createClient()
+    await expect(client.subscribeUserStatusChange(42, vi.fn())).rejects.toMatchObject({ name: 'ErrorNotConnected' })
+    client.destroy()
+  })
+
+  it('restores one subscription per user, handles a refused restore and retries on the next open', async () => {
+    const client = createClient()
+    const internal = client as any
+    internal.init()
+    vi.spyOn(client, 'isConnected').mockReturnValue(true)
+    const rpc = vi.spyOn(internal._jsonRpcAdapter, 'executeOutgoingRpcCommand').mockResolvedValue(undefined)
+    const first = vi.fn()
+    const second = vi.fn()
+    await client.subscribeUserStatusChange(42, first)
+    await client.subscribeUserStatusChange(42, second)
+    const method = rpc.mock.calls[0]![0]
+    rpc.mockClear().mockRejectedValueOnce(new Error('refused'))
+    const log = vi.spyOn(client.getLogger(), 'error')
+    internal.onWebSocketOpen()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(log).toHaveBeenCalledTimes(1)
+    expect(rpc).toHaveBeenCalledTimes(1)
+    expect(rpc).toHaveBeenCalledWith(method, { userId: 42 })
+    internal.onWebSocketOpen()
+    expect(rpc).toHaveBeenCalledTimes(2)
+    internal.emitUserStatusChange(42, true)
+    expect(first).toHaveBeenCalledTimes(1)
+    expect(second).toHaveBeenCalledTimes(1)
+    await client.unsubscribeUserStatusChange(42, first)
+    await client.unsubscribeUserStatusChange(42, second)
+    rpc.mockClear()
+    internal.onWebSocketOpen()
+    expect(rpc).not.toHaveBeenCalled()
+    client.destroy()
+  })
+
+  it('joins the retry handshake and keeps one handler through an explicit restart', async () => {
+    const client = createClient()
+    const internal = client as any
+    internal.loadConfig = vi.fn().mockResolvedValue(VALID_CONFIG)
+    internal.setConfig = vi.fn()
+    vi.spyOn(client, 'isWebSocketAllowed').mockReturnValue(true)
+    const open = vi.spyOn(WebSocketConnector.prototype, 'connect').mockImplementation(() => {})
+    const callback = vi.fn()
+    client.subscribe({ type: SubscriptionType.Server, moduleId: 'application', callback })
+    const initial = client.start()
+    await vi.advanceTimersByTimeAsync(0)
+    const socket = client.connector as WebSocketConnector
+    socket.connected = true
+    await initial
+    socket.connected = false
+    await vi.advanceTimersByTimeAsync(700)
+    const joined = client.start()
+    internal.onOnline()
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(client.connector).toBe(socket)
+    socket.connected = true
+    await expect(joined).resolves.toBe(true)
+    client.restart()
+    const restarted = client.start()
+    await vi.advanceTimersByTimeAsync(0)
+    const replacement = client.connector as WebSocketConnector
+    expect(replacement).not.toBe(socket)
+    replacement.connected = true
+    await expect(restarted).resolves.toBe(true)
+    expect(open).toHaveBeenCalledTimes(3)
+    expect(internal.loadConfig).toHaveBeenCalledTimes(2)
+    internal.emit({ type: SubscriptionType.Server, moduleId: 'application', data: { command: 'probe' } })
+    expect(callback).toHaveBeenCalledTimes(1)
+    client.destroy()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('lets a status listener stop before the transport opens', async () => {
+    const client = createClient()
+    const internal = client as any
+    internal.loadConfig = vi.fn().mockResolvedValue(VALID_CONFIG)
+    internal.setConfig = vi.fn()
+    vi.spyOn(client, 'isWebSocketAllowed').mockReturnValue(true)
+    const connect = vi.spyOn(WebSocketConnector.prototype, 'connect').mockImplementation(() => {})
+    client.subscribe({ type: SubscriptionType.Status, callback: () => client.stop() })
+    await expect(client.start()).rejects.toMatchObject({ ex: { error: 'PULL_STOPPED' } })
+    expect(connect).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+    client.destroy()
+  })
+})

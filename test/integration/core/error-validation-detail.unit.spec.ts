@@ -354,3 +354,18 @@ describe('the soft-error path, end to end through call()', () => {
     expect(message.match(/Field value must not be empty\./g)).toHaveLength(1)
   })
 })
+
+describe('v2 errors with an empty code', () => {
+  it.each([200, 400])('keeps the description on HTTP %i', (status) => {
+    const result = resultFrom({ error: '', error_description: 'Task missing' }, status)
+    expect(result.isSuccess).toBe(false)
+    expect(firstError(result).code).toBe('JSSDK_RESPONSE_ERROR')
+    expect(result.getErrorMessages()[0]).toContain('Task missing')
+  })
+
+  it('does not turn an empty placeholder or a missing error field into an error', () => {
+    for (const body of [{ error: '' }, { error: '', error_description: '  ' }, { error_description: 'ignored' }]) {
+      expect(parseErrorPayload(body, 'F', 'f')).toBeUndefined()
+    }
+  })
+})

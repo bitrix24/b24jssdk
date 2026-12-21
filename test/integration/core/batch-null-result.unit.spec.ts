@@ -141,3 +141,20 @@ describe('batch processing preserves null result (issue #23)', () => {
     } satisfies Partial<SdkError>)
   })
 })
+
+it('keeps a v2 command error with an empty code separate from a successful sibling', async () => {
+  const commands = ['ok', 'failed'].map(as => ({ method: 'tasks.task.get', query: {}, as }))
+  const helper = buildResponseHelper<unknown>({
+    result: {
+      result: { ok: 42 },
+      result_error: { failed: { error: '', error_description: 'Task missing' } },
+      result_time: { ok: buildPayloadTime(), failed: buildPayloadTime() }
+    },
+    time: buildPayloadTime()
+  } as unknown as BatchPayload<unknown>)
+  const items = await new ProcessingAsObjectV2().prepareItems(commands, helper)
+  expect(items.get('ok')?.isSuccess).toBe(true)
+  expect(items.get('ok')?.getData()?.result).toBe(42)
+  expect(items.get('failed')?.isSuccess).toBe(false)
+  expect(items.get('failed')?.getErrorMessages()[0]).toContain('Task missing')
+})

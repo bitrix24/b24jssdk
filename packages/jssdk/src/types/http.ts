@@ -29,9 +29,11 @@ export type TypeFilterV2 = Record<string, unknown>
  */
 export type TypeFilterV3 = Array<[string, string, unknown] | [string, unknown] | FilterV3Group>
 
+export type StageCategoryFilter = ['categoryId', '=', number]
+
 export type TypeCallParams = {
   order?: Record<string, 'ASC' | 'DESC' | 'asc' | 'desc' | string>
-  filter?: TypeFilterV2 | TypeFilterV3
+  filter?: TypeFilterV2 | TypeFilterV3 | StageCategoryFilter
   select?: string[]
   params?: Record<string, unknown> // @see tasks.task.list
   /**
@@ -91,7 +93,7 @@ export type TypeCallParamsV2 = Omit<TypeCallParams, 'filter' | 'pagination' | 'c
  * but the signature itself stays.
  */
 export type TypeCallParamsV3 = Omit<TypeCallParams, 'filter' | 'start'> & {
-  filter?: TypeFilterV3 | TypeFilterV2
+  filter?: TypeFilterV3 | TypeFilterV2 | StageCategoryFilter
 }
 
 /**

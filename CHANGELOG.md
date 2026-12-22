@@ -5,14 +5,14 @@
 
 ### ⚠ BREAKING CHANGES
 
-* **jssdk:** paginate CRM stages and use union options for v3 callList and fetchList ([#609](https://github.com/bitrix24/b24jssdk/issues/609))
-* **oauth:** address security review findings
+* **TypeScript** — The options for v3 `callList.make` and `fetchList.make` are now unions. If an interface extends the options, switch to an intersection, for example `type ExportOptions = Parameters<TypeB24['actions']['v3']['callList']['make']>[0] & { file: string }`. Apply `Omit` to each union member separately. For pipeline stages, `customKeyForResult` is optional and defaults to `items`. [#609](https://github.com/bitrix24/b24jssdk/pull/609)
+* **OAuth** — Check your HTTPS endpoints before upgrading. For custom hosts, configure trusted hostnames with `allowedPortalHosts` and `allowedOAuthHosts`. Each list replaces its cloud defaults. Use `verifyInstallEvent` before storing installation credentials. [OAuth configuration](https://github.com/bitrix24/b24jssdk/blob/main/docs/content/docs/2.working-with-the-rest-api/40.oauth.md)
 
 ### Bug Fixes
 
 * **deps:** update dependencies blocking the 4.0.0 release ([#608](https://github.com/bitrix24/b24jssdk/issues/608)) ([67cf92c](https://github.com/bitrix24/b24jssdk/commit/67cf92c2762612cfe7eaf2c5362111bb13ee48a6))
 * **deps:** use the patched CSS selector parser in the build toolchain ([#613](https://github.com/bitrix24/b24jssdk/issues/613)) ([5ec23e7](https://github.com/bitrix24/b24jssdk/commit/5ec23e7f0b039a870b86784f86af4f3e9137fc1d))
-* **jssdk:** paginate CRM stages and use union options for v3 callList and fetchList ([#609](https://github.com/bitrix24/b24jssdk/issues/609)) ([27dd02c](https://github.com/bitrix24/b24jssdk/commit/27dd02c6a87e072184456f45ca3d421fec7bab15))
+* **jssdk:** read deal and smart process stages in pipeline order with v3 `callList` and `fetchList`. Deals default to category 0. For smart processes, pass an explicit filter such as `['categoryId', '=', 127]` ([#609](https://github.com/bitrix24/b24jssdk/issues/609)) ([27dd02c](https://github.com/bitrix24/b24jssdk/commit/27dd02c6a87e072184456f45ca3d421fec7bab15))
 * **oauth:** address security review findings ([f359c24](https://github.com/bitrix24/b24jssdk/commit/f359c24edccaf4306d2749a399f68db6dc882ae5))
 
 

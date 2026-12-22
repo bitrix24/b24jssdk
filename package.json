@@ -90,16 +90,16 @@
     "@bitrix24/b24jssdk": "workspace:*",
     "@nuxt/eslint-config": "^1.17.0",
     "@types/express": "^5.0.6",
-    "@types/node": "^26.6.3",
+    "@types/node": "^26.6.12",
     "@vitest/ui": "4.1.12",
     "axios": "catalog:",
     "dotenv": "^18.0.4",
-    "eslint": "^10.11.0",
-    "js-yaml": "^5.4.2",
-    "markdownlint-cli2": "^0.23.3",
+    "eslint": "^10.17.0",
+    "js-yaml": "^5.6.1",
+    "markdownlint-cli2": "^0.25.0",
     "nuxt": "^4.5.2",
     "vitest": "4.1.12",
-    "vue-tsc": "^3.3.11"
+    "vue-tsc": "^3.4.3"
   },
   "peerDependencies": {
     "typescript": "^5.6.3 || ^6.0.0"

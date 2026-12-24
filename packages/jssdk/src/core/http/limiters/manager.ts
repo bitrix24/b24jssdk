@@ -366,6 +366,10 @@ export class RestrictionManager {
     // it stays loud; the neighbouring `…ACCESSDENIEDEXCEPTION` is a permission
     // check and stays soft. (#460)
     'BITRIX_REST_V3_EXCEPTION_INSUFFICIENTSCOPEEXCEPTION',
+    // `crm.deal.convert` answers HTTP 500 with this code when the portal cannot
+    // tell whether the document was created. A retry can create another invoice
+    // or quote, so the caller has to check the deal's documents first.
+    'BITRIX_CRM_V2_INFRASTRUCTURE_REST_EXCEPTION_CONVERSION_CONVERSIONOUTCOMEUNKNOWNEXCEPTION',
     // A refused redirect is deterministic: the portal will answer the next
     // attempt the same way, and every retry re-sends a request carrying an
     // access token to a host that wants to redirect it. Measured before this

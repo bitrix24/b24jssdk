@@ -232,6 +232,12 @@ export class RestrictionManager {
     error: any,
     attempt: number
   ): Promise<number> {
+    // crm.deal.convert may have created the invoice or quote already. Stop
+    // retries here so softErrorCodes still controls how the caller receives it.
+    if (error?.code === 'BITRIX_CRM_V2_INFRASTRUCTURE_REST_EXCEPTION_CONVERSION_CONVERSIONOUTCOMEUNKNOWNEXCEPTION') {
+      return 0
+    }
+
     // Rate limit exceeded
     if (this.#isRateLimitError(error)) {
       // Since this is error handling, we take into account the number of attempts
@@ -366,10 +372,6 @@ export class RestrictionManager {
     // it stays loud; the neighbouring `…ACCESSDENIEDEXCEPTION` is a permission
     // check and stays soft. (#460)
     'BITRIX_REST_V3_EXCEPTION_INSUFFICIENTSCOPEEXCEPTION',
-    // `crm.deal.convert` answers HTTP 500 with this code when the portal cannot
-    // tell whether the document was created. A retry can create another invoice
-    // or quote, so the caller has to check the deal's documents first.
-    'BITRIX_CRM_V2_INFRASTRUCTURE_REST_EXCEPTION_CONVERSION_CONVERSIONOUTCOMEUNKNOWNEXCEPTION',
     // A refused redirect is deterministic: the portal will answer the next
     // attempt the same way, and every retry re-sends a request carrying an
     // access token to a host that wants to redirect it. Measured before this

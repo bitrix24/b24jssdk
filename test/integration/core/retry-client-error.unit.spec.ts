@@ -122,9 +122,9 @@ describe('retry decision: an unknown conversion outcome is not retried', () => {
     b24 = null
   })
 
-  function rejectConversionWith(errorCode: string) {
+  function rejectConversionWith(errorCode: string, softErrorCodes: string[] = []) {
     b24 = B24Hook.fromWebhookUrl('https://example.bitrix24.com/rest/api/1/SECRET', {
-      restrictionParams: { ...ParamsFactory.getDefault(), retryDelay: 1 }
+      restrictionParams: { ...ParamsFactory.getDefault(), retryDelay: 1, softErrorCodes }
     })
     const post = vi.spyOn(b24.getHttpClient(ApiVersion.v3).ajaxClient, 'post')
       .mockRejectedValue(new AxiosError(
@@ -151,6 +151,15 @@ describe('retry decision: an unknown conversion outcome is not retried', () => {
     const { post, call } = rejectConversionWith(code)
 
     await expect(call).rejects.toMatchObject({ code, status: 500 })
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves an explicit softErrorCodes entry without repeating the conversion', async () => {
+    const { post, call } = rejectConversionWith(code, [code])
+
+    const result = await call
+    expect(result.isSuccess).toBe(false)
+    expect([...result.getErrors()]).toMatchObject([{ code, status: 500 }])
     expect(post).toHaveBeenCalledTimes(1)
   })
 

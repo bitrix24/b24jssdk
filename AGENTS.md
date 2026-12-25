@@ -103,7 +103,7 @@ Skills under `skills/` mirror the `.github/contributing/` guides from the agent 
 
 ## Commands
 
-Use Node.js 22.22.3 or later on the 22.x line to build the workspace. Node.js 24.15.0+ on the 24.x line and Node.js 26.x are also supported. The root manifest pins pnpm 12.8.1. CI installs the locked dependencies with strict engine checks and prepares the workspace on Node.js 22.22.3.
+Use Node.js 22.22.3 or later on the 22.x line to build the workspace. Node.js 24.15.0+ on the 24.x line and Node.js 26.x are also supported. The root manifest pins pnpm 12.30.1. CI installs the locked dependencies with strict engine checks and prepares the workspace on Node.js 22.22.3.
 
 Run from the repo root unless noted. All scripts go through pnpm workspaces — never `npm`/`yarn`. Use `pnpm --filter <path>` for package-scoped commands.
 

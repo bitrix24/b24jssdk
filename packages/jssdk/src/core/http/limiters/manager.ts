@@ -232,6 +232,12 @@ export class RestrictionManager {
     error: any,
     attempt: number
   ): Promise<number> {
+    // crm.deal.convert may have created the invoice or quote already. Stop
+    // retries here so softErrorCodes still controls how the caller receives it.
+    if (error?.code === 'BITRIX_CRM_V2_INFRASTRUCTURE_REST_EXCEPTION_CONVERSION_CONVERSIONOUTCOMEUNKNOWNEXCEPTION') {
+      return 0
+    }
+
     // Rate limit exceeded
     if (this.#isRateLimitError(error)) {
       // Since this is error handling, we take into account the number of attempts

@@ -9,9 +9,10 @@
  * `handleError` returns the wait time before the next attempt: `0` means "do
  * not retry", a positive value means "retry after this delay".
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
+import { AxiosError } from 'axios'
+import { ApiVersion, B24Hook, ParamsFactory } from '../../../packages/jssdk/src/'
 import { RestrictionManager } from '../../../packages/jssdk/src/core/http/limiters/manager'
-import { ParamsFactory } from '../../../packages/jssdk/src/core/http/limiters/params-factory'
 
 function buildManager(): RestrictionManager {
   return new RestrictionManager(ParamsFactory.getDefault())
@@ -103,5 +104,69 @@ describe('retry decision: client errors are not retried (issue #44)', () => {
     // Backoff is delay * 2^attempt with ±10% jitter — the gap is large enough
     // that the upper jitter bound of attempt 0 stays below attempt 2.
     expect(wait2).toBeGreaterThan(wait0)
+  })
+})
+
+/**
+ * `crm.deal.convert` answers HTTP 500 with this code when the portal cannot
+ * tell whether the document was created. Repeating the call can create another
+ * smart invoice or quote, so unlike other server errors it must be sent once.
+ */
+describe('retry decision: an unknown conversion outcome is not retried', () => {
+  const code = 'BITRIX_CRM_V2_INFRASTRUCTURE_REST_EXCEPTION_CONVERSION_CONVERSIONOUTCOMEUNKNOWNEXCEPTION'
+  let b24: B24Hook | null = null
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    b24?.destroy()
+    b24 = null
+  })
+
+  function rejectConversionWith(errorCode: string, softErrorCodes: string[] = []) {
+    b24 = B24Hook.fromWebhookUrl('https://example.bitrix24.com/rest/api/1/SECRET', {
+      restrictionParams: { ...ParamsFactory.getDefault(), retryDelay: 1, softErrorCodes }
+    })
+    const post = vi.spyOn(b24.getHttpClient(ApiVersion.v3).ajaxClient, 'post')
+      .mockRejectedValue(new AxiosError(
+        'Request failed with status code 500',
+        'ERR_BAD_RESPONSE',
+        undefined,
+        undefined,
+        {
+          status: 500,
+          statusText: 'Internal Server Error',
+          headers: {},
+          config: {} as never,
+          data: { error: { code: errorCode, message: 'simulated' } }
+        }
+      ))
+    const call = b24.actions.v3.call.make({
+      method: 'crm.deal.convert',
+      params: { id: 1, entityTypeIds: [31] }
+    })
+    return { post, call }
+  }
+
+  it('sends crm.deal.convert once and throws the portal error', async () => {
+    const { post, call } = rejectConversionWith(code)
+
+    await expect(call).rejects.toMatchObject({ code, status: 500 })
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves an explicit softErrorCodes entry without repeating the conversion', async () => {
+    const { post, call } = rejectConversionWith(code, [code])
+
+    const result = await call
+    expect(result.isSuccess).toBe(false)
+    expect([...result.getErrors()]).toMatchObject([{ code, status: 500 }])
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+
+  it('still retries the same call on an unlisted HTTP 500 code', async () => {
+    const { post, call } = rejectConversionWith('SERVER_ERROR')
+
+    await expect(call).rejects.toMatchObject({ code: 'SERVER_ERROR', status: 500 })
+    expect(post).toHaveBeenCalledTimes(ParamsFactory.getDefault().maxRetries!)
   })
 })

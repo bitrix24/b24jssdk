@@ -1,6 +1,6 @@
 # Transports and Results
 
-<sub>Last reviewed: 2026-12-14.</sub>
+<sub>Last reviewed: 2026-12-24.</sub>
 
 > **Agent-facing mirror:** the same area, viewed from the angle of agents writing usage code, lives in [`skills/b24jssdk-rest/SKILL.md`](../../skills/b24jssdk-rest/SKILL.md), [`skills/b24jssdk-filtering/SKILL.md`](../../skills/b24jssdk-filtering/SKILL.md), and [`skills/b24jssdk-core/SKILL.md`](../../skills/b24jssdk-core/SKILL.md). Keep this guide and those skills in sync when the underlying API changes.
 
@@ -240,7 +240,8 @@ before consulting the error-code lists
 | `4xx` (except `408` / `429`) | **No retry.** Deterministic client error — fails fast on the first attempt. |
 | `429` | Retried as operating limit — matched by `#isOperatingLimitError` (`status === 429` or `code === 'OPERATION_TIME_LIMIT'`), which is evaluated before `#isNonRetryableClientError`, so `429` never reaches the fail-fast gate. (`503` / `QUERY_LIMIT_EXCEEDED` is handled separately by `#isRateLimitError`.) |
 | `408` (request timeout) | Transient — retried when `retryOnNetworkError` is `true` (default); fast-fails when `false`. |
-| `5xx`, network errors, timeouts | Retried with exponential backoff + jitter. |
+| `500` with `BITRIX_CRM_V2_INFRASTRUCTURE_REST_EXCEPTION_CONVERSION_CONVERSIONOUTCOMEUNKNOWNEXCEPTION` | **No retry.** The portal may already have created the invoice or quote. `handleError` stops retries before checking limits. The caller still controls delivery through `softErrorCodes` and `hardErrorCodes`. |
+| Other retryable `5xx`, network errors, timeouts | Retried with exponential backoff + jitter. |
 
 `hardErrorCodes` and `softErrorCodes` remain in effect on top of this status gate. A
 `4xx` soft code (e.g. a v3 validation error) causes `handleError` to return `0`

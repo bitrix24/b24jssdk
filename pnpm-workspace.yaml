@@ -117,8 +117,15 @@ overrides:
   # during the build — a dev dependency that executes in CI, so it is in scope.
   # The tree carries only the 4.x line.
   svgo: '>=4.1.0 <5'
-  # svgo and css-select still request the 7.x selector parser; advisory fixes start in 8.1.0.
+  # svgo still requests the 7.x selector parser; advisory fixes start in 8.1.0.
   css-what: '>=8.1.0 <9'
+  # GHSA-42h4-gpjh-8xhf, GHSA-67qx-9g9r-35qr, GHSA-qx47-vpjg-465w,
+  # GHSA-f3vc-4w2g-4762, GHSA-5pwf-qwq7-cwxj and GHSA-pvqx-4ghw-x6gp — CPU and
+  # call-stack exhaustion in domutils <=4.0.2, fixed in 4.1.0. The vulnerable 3.x
+  # copy reaches us only through `svgo` > `css-select` 6. This crosses a major on
+  # purpose: css-select 7 is the line that declares domutils 4, so moving it keeps
+  # css-select, domutils and domhandler on the majors they were released against.
+  css-select: '>=7.0.0 <8'
   # GHSA-7w5x-hrqm-74c2 — denial of service via a malformed TOML document.
   # Reaches us only through `markdownlint-cli2`, a dev dependency the `lint:md`
   # gate runs in CI, and only on input the repository controls; the floor is
